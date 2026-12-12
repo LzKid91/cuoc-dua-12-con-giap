@@ -1699,8 +1699,8 @@ async function startCombat1v1(roomCode, state, graph, attackerId, defenderId) {
     season,
     atkBonus,
     defBonus,
-    atkReady: !!atk.isBot,
-    defReady: !!def.isBot,
+    atkReady: false,
+    defReady: false,
     atkBanCards,
     defBanCards,
     peaceProposedBy: null,
@@ -2005,9 +2005,13 @@ export async function runBotStep(roomCode, rawState, graph) {
 
   if (state.status !== 'playing' || !state.turn) return;
 
-  // Nếu đang COMBAT_1V1 và có Bot tham gia chưa Sẵn sàng -> Bot dùng Vũ Khí nếu có rồi Sẵn sàng
+  // Nếu đang COMBAT_1V1: nếu cả 2 bên đã sẵn sàng -> phân định ngay; nếu có Bot chưa Sẵn sàng -> Bot dùng Vũ Khí nếu có rồi Sẵn sàng
   if (state.turn.phase === 'COMBAT_1V1' && state.combat?.type === '1V1') {
     const c = state.combat;
+    if (c.atkReady && c.defReady) {
+      await resolveCombatRoll(roomCode, state, graph);
+      return;
+    }
     const botId = (state.players[c.attackerId]?.isBot && !c.atkReady) ? c.attackerId
       : ((state.players[c.defenderId]?.isBot && !c.defReady) ? c.defenderId : null);
     if (botId) {

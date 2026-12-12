@@ -533,7 +533,8 @@ function scheduleAutoBot() {
     if (turn.phase === 'COMBAT_1V1' && pubState.combat?.type === '1V1') {
       const c = pubState.combat;
       needsBotAction = (!!players[c.attackerId]?.isBot && !c.atkReady)
-        || (!!players[c.defenderId]?.isBot && !c.defReady);
+        || (!!players[c.defenderId]?.isBot && !c.defReady)
+        || (!!c.atkReady && !!c.defReady);
     } else {
       needsBotAction = !!players[turn.playerId]?.isBot;
     }
@@ -546,12 +547,15 @@ function scheduleAutoBot() {
     botTimer = null;
     if (!autoBotEnabled || !currentRoom || currentRoom !== roomSnap || !pubState || pubState.hostId !== myPlayerId || botBusy) return;
     botBusy = true;
+    let succeeded = false;
     try {
       await runBotStep(roomSnap, pubState, graph);
+      succeeded = true;
     } catch (err) {
       console.warn('[AutoBot] Step failed:', err);
     } finally {
       botBusy = false;
+      if (succeeded) scheduleAutoBot();
     }
   }, 700);
 }
@@ -847,7 +851,8 @@ function renderActionPanel() {
     const inCombat = isAtk || isDef;
     const myReady = isAtk ? c.atkReady : (isDef ? c.defReady : false);
     const myBanned = isAtk ? c.atkBanCards : (isDef ? c.defBanCards : false);
-    const hasBotUnready = isHost && ((atk?.isBot && !c.atkReady) || (def?.isBot && !c.defReady));
+    const bothReadyPending = !!(c.atkReady && c.defReady);
+    const hasBotUnready = isHost && ((atk?.isBot && !c.atkReady) || (def?.isBot && !c.defReady) || bothReadyPending);
 
     html += `
       <div class="combat-box">
@@ -879,7 +884,7 @@ function renderActionPanel() {
             ${myBanned ? '🚫 Bạn đang bị Răng Nanh Ngầm cấm dùng Thẻ Hỗ Trợ trận này.' : 'Có thể dùng lá <b>Vũ Khí Bí Mật (+3)</b> ở mục Thẻ trên tay trước khi bấm Sẵn sàng!'}
           </small>
         ` : '<p style="margin-top:6px;">Đang chờ 2 bên phân định Giao chiến...</p>'}
-        ${hasBotUnready ? '<button id="btnBotStep" class="btn-muted" style="margin-top:6px;width:100%;">🤖 Cho Bot Sẵn sàng</button>' : ''}
+        ${hasBotUnready ? `<button id="btnBotStep" class="btn-muted" style="margin-top:6px;width:100%;">${bothReadyPending ? '⚔️ Phân định Giao chiến ngay' : '🤖 Cho Bot Sẵn sàng'}</button>` : ''}
       </div>
     `;
     panel.innerHTML = html;
