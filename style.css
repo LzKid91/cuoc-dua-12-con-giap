@@ -2598,3 +2598,142 @@ button:hover { filter: brightness(0.92); }
     transition: none !important;
   }
 }
+
+
+/* ============================================================
+   LUẬT TINH GỌN v4.0 — TUYỆT MẬT BLUFF & KHIÊU CHIẾN TỰ NGUYỆN
+   ============================================================ */
+.secret-hand-box {
+  background: linear-gradient(135deg, #2a173b 0%, #1a1026 100%);
+  color: #f8f1ff;
+  border: 1.5px solid #ab47bc;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  box-shadow: 0 4px 12px rgba(74, 20, 140, 0.18);
+}
+
+.secret-hand-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.secret-hand-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  background: rgba(255, 213, 79, 0.18);
+  color: #ffe082;
+  border: 1px solid rgba(255, 213, 79, 0.45);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.secret-hand-desc {
+  font-size: 0.80rem;
+  color: #e1bee7;
+  line-height: 1.38;
+}
+
+.secret-pick-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.secret-pick-btn {
+  text-align: left;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  padding: 7px 9px;
+  cursor: pointer;
+  font-size: 0.78rem;
+}
+
+.secret-pick-btn.active {
+  background: rgba(171, 71, 188, 0.36);
+  border-color: #ffd54f;
+  box-shadow: 0 0 10px rgba(255, 213, 79, 0.28);
+}
+
+.secret-pick-btn small {
+  display: block;
+  color: #e1bee7;
+  font-size: 0.72rem;
+  margin-top: 3px;
+  font-weight: 500;
+}
+
+.bluff-option-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fffdf9;
+  border: 1.5px solid #d7ccc8;
+  color: #2c1e16;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.bluff-option-btn:hover {
+  transform: translateY(-1px);
+  border-color: #8e24aa;
+  box-shadow: 0 4px 12px rgba(142, 36, 170, 0.15);
+}
+
+.badge-truth {
+  background: #e8f5e9;
+  color: #1b5e20;
+  border: 1px solid #81c784;
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.badge-lie {
+  background: #f3e5f5;
+  color: #6a1b9a;
+  border: 1px solid #ce93d8;
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.combat-decide-box {
+  background: #fff8e1;
+  border: 1.5px solid #ffb300;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 6px;
+}
+
+.guide-v4-summary {
+  background: #fff8e1;
+  border: 1px solid #ffe082;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: #3e2723;
+}
+
+.guide-v4-summary ul {
+  margin: 6px 0 0 18px;
+  padding: 0;
+}

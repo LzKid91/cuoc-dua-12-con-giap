@@ -1,14 +1,14 @@
 import {
-  ZODIACS, SEASON_BONUS_ZODIACS, START_HEXES, TERRAIN_META,
-  getHexDistance, getReachableHexes,
+  ZODIACS, SEASON_BONUS_ZODIACS, SEASONS, START_HEXES, SEASON_ENTRY_HEX, TERRAIN_META,
+  getClockSeason, getHexDistance, getReachableHexes,
   getChallengeZone, computePushBackHex, computeAdvanceHex, computeIceSlide
 } from './mapData.js';
 import {
-  SUPPORT_CARD_DEFS, EVENT_CARDS, ZODIAC_DATA,
-  createShuffledSupportDeck, createShuffledEventDeck, shuffle
+  SUPPORT_CARD_DEFS, SECRET_CARD_DEFS, EVENT_CARDS, ZODIAC_DATA,
+  createShuffledSupportDeck, createShuffledSecretDeck, createShuffledEventDeck, shuffle
 } from './cardsData.js';
 import {
-  toArray, createFreshTurnObj, savePublicState, savePublicStatePatch, getPrivateData, savePrivateData
+  toArray, createFreshTurnObj, savePublicState, getPrivateData, savePrivateData
 } from './roomSync.js';
 
 function rollDie() {
@@ -21,6 +21,7 @@ function cloneState(s) {
   c.draftOrder = toArray(c.draftOrder);
   c.supportDeck = toArray(c.supportDeck);
   c.supportDiscard = toArray(c.supportDiscard);
+  c.secretDeck = toArray(c.secretDeck);
   c.eventDeck = toArray(c.eventDeck);
   c.traps = toArray(c.traps);
   c.logs = toArray(c.logs);
@@ -28,16 +29,16 @@ function cloneState(s) {
     c.turn.dice = toArray(c.turn.dice);
     c.turn.clockIndices = toArray(c.turn.clockIndices);
     c.turn.combatTargets = toArray(c.turn.combatTargets);
+    c.turn.bridgeBlockers = toArray(c.turn.bridgeBlockers);
     if (c.turn.pendingLava) {
       c.turn.pendingLava.remainingPath = toArray(c.turn.pendingLava.remainingPath);
     }
   }
-  if (c.combat && c.combat.participants) {
-    c.combat.participants = toArray(c.combat.participants);
+  if (c.bluff) {
+    c.bluff.passedBy = toArray(c.bluff.passedBy);
   }
   for (const p of Object.values(c.players || {})) {
     p.claimedStations = toArray(p.claimedStations);
-    p.pendingSelf = toArray(p.pendingSelf);
     p.statusFlags = p.statusFlags || {};
   }
   return c;
@@ -48,63 +49,66 @@ function addLog(state, msg) {
   if (state.logs.length > 35) state.logs.length = 35;
 }
 
-function planSkillRelocation(state, graph, player, targetHexId) {
-  const fromNode = graph.nodes[player?.hexId];
-  const toNode = graph.nodes[targetHexId];
-  if (!player || !fromNode || !toNode || !TERRAIN_META[toNode.terrain]?.passable) {
-    return { allowed: false, reason: 'Vị trí dịch chuyển không hợp lệ.' };
+function grantTruce(player) {
+  if (!player) return;
+  player.statusFlags = player.statusFlags || {};
+  player.statusFlags.truce = true;
+  delete player.statusFlags.truceExpiring;
+}
+
+function clearTruce(player) {
+  if (!player?.statusFlags) return;
+  delete player.statusFlags.truce;
+  delete player.statusFlags.truceExpiring;
+}
+
+function drawOneSecretFromDeck(state) {
+  if (!state.secretDeck || state.secretDeck.length === 0) {
+    state.secretDeck = createShuffledSecretDeck();
   }
-  return { allowed: true };
+  return state.secretDeck.pop();
 }
 
 function applySkillRelocation(state, graph, player, targetHexId, reason = 'Dịch chuyển') {
-  const plan = planSkillRelocation(state, graph, player, targetHexId);
-  if (!plan.allowed) {
-    addLog(state, `⛔ ${reason} của ${player?.zodiac || 'người chơi'} không thể thực hiện: ${plan.reason}`);
+  const fromNode = graph.nodes[player?.hexId];
+  const toNode = graph.nodes[targetHexId];
+  if (!player || !fromNode || !toNode || !TERRAIN_META[toNode.terrain]?.passable) {
     return false;
   }
   player.hexId = targetHexId;
   if (targetHexId === graph.finishId) {
     state.status = 'finished';
     state.winnerId = player.id;
-    addLog(state, `🏆 CHIẾN THẮNG! ${player.zodiac} dùng ${reason} chạm Thiên Đình!`);
+    addLog(state, `🏆 CHIẾN THẮNG! ${player.zodiac} dùng ${reason} chạm tới Thiên Đình!`);
   }
   return true;
 }
 
 function applySkillSwap(state, graph, player, target, reason = 'Hoán đổi') {
   if (!player || !target) return false;
-  const playerPlan = planSkillRelocation(state, graph, player, target.hexId);
-  const targetPlan = planSkillRelocation(state, graph, target, player.hexId);
-  if (!playerPlan.allowed || !targetPlan.allowed) {
-    const failed = !playerPlan.allowed ? playerPlan : targetPlan;
-    addLog(state, `⛔ ${reason} không thể thực hiện: ${failed.reason}`);
+  const nA = graph.nodes[player.hexId];
+  const nB = graph.nodes[target.hexId];
+  if (!nA || !nB || !TERRAIN_META[nA.terrain]?.passable || !TERRAIN_META[nB.terrain]?.passable) {
     return false;
   }
-
-  const playerHex = player.hexId;
+  const tmp = player.hexId;
   player.hexId = target.hexId;
-  target.hexId = playerHex;
+  target.hexId = tmp;
 
   const finisher = player.hexId === graph.finishId ? player
     : (target.hexId === graph.finishId ? target : null);
   if (finisher) {
     state.status = 'finished';
     state.winnerId = finisher.id;
-    addLog(state, `🏆 CHIẾN THẮNG! ${finisher.zodiac} hoán đổi vị trí tới Thiên Đình!`);
+    addLog(state, `🏆 CHIẾN THẮNG! ${finisher.zodiac} chạm Thiên Đình sau pha ${reason}!`);
   }
   return true;
-}
-
-function applySkillAdvance(state, graph, player, steps, reason = 'Kỹ năng tiến bước') {
-  const targetHexId = computeAdvanceHex(graph, player.hexId, steps);
-  return applySkillRelocation(state, graph, player, targetHexId, reason);
 }
 
 function getRankings(state, graph) {
   const list = Object.values(state.players).map(p => ({
     id: p.id,
-    dist: p.hexId ? graph.nodes[p.hexId].distToFinish : 999
+    dist: p.hexId && graph.nodes[p.hexId] ? graph.nodes[p.hexId].distToFinish : 999
   }));
   list.sort((a, b) => a.dist - b.dist);
   const bestDist = list[0]?.dist ?? 999;
@@ -127,14 +131,13 @@ async function drawSupportCards(roomCode, state, playerId, count) {
       if (state.supportDiscard.length === 0) break;
       state.supportDeck = shuffle(state.supportDiscard);
       state.supportDiscard = [];
-      addLog(state, '🔄 Xáo lại chồng bỏ thành chồng Thẻ Hỗ Trợ mới.');
+      addLog(state, '🔄 Xáo lại chồng bài bỏ thành chồng Thẻ Hỗ Trợ mới.');
     }
     const cardId = state.supportDeck.pop();
     hand.push(cardId);
     drawnNames.push(SUPPORT_CARD_DEFS[cardId]?.name || cardId);
   }
 
-  // Nếu vượt quá 4 lá trên tay, tự bỏ lá thừa cũ nhất cho Bot, hoặc giữ tạm để người chơi chọn bỏ
   const p = state.players[playerId];
   while (hand.length > 4 && p.isBot) {
     state.supportDiscard.push(hand.shift());
@@ -143,6 +146,18 @@ async function drawSupportCards(roomCode, state, playerId, count) {
   p.handCount = hand.length;
   await savePrivateData(roomCode, playerId, { ...priv, hand });
   return drawnNames;
+}
+
+async function discardRandomCard(roomCode, state, playerId) {
+  const priv = await getPrivateData(roomCode, playerId);
+  const hand = toArray(priv.hand);
+  if (hand.length === 0) return null;
+  const idx = Math.floor(Math.random() * hand.length);
+  const [removed] = hand.splice(idx, 1);
+  state.supportDiscard.push(removed);
+  state.players[playerId].handCount = hand.length;
+  await savePrivateData(roomCode, playerId, { ...priv, hand });
+  return SUPPORT_CARD_DEFS[removed]?.name || removed;
 }
 
 async function discardAllHand(roomCode, state, playerId) {
@@ -174,120 +189,159 @@ async function stealRandomCard(roomCode, state, thiefId, victimId) {
   return SUPPORT_CARD_DEFS[stolen]?.name || stolen;
 }
 
-function healHp(state, graph, playerId, amount) {
+async function transferSpecificCard(roomCode, state, fromId, toId, cardIndex = 0) {
+  const fPriv = await getPrivateData(roomCode, fromId);
+  const fHand = toArray(fPriv.hand);
+  if (fHand.length === 0) return null;
+  const safeIdx = (cardIndex >= 0 && cardIndex < fHand.length) ? cardIndex : 0;
+  const [given] = fHand.splice(safeIdx, 1);
+  state.players[fromId].handCount = fHand.length;
+  await savePrivateData(roomCode, fromId, { ...fPriv, hand: fHand });
+
+  const tPriv = await getPrivateData(roomCode, toId);
+  const tHand = toArray(tPriv.hand);
+  tHand.push(given);
+  while (tHand.length > 4 && state.players[toId].isBot) {
+    state.supportDiscard.push(tHand.shift());
+  }
+  state.players[toId].handCount = tHand.length;
+  await savePrivateData(roomCode, toId, { ...tPriv, hand: tHand });
+  return SUPPORT_CARD_DEFS[given]?.name || given;
+}
+
+function healHp(state, playerId, amount = 1) {
   const p = state.players[playerId];
-  const season = p.hexId ? graph.nodes[p.hexId].season : 'XUAN';
-  const mult = season === 'XUAN' ? 2 : 1; // Mùa Xuân: Sinh sôi nhân đôi hồi phục
   const before = p.hp;
-  p.hp = Math.min(3, p.hp + amount * mult);
+  p.hp = Math.min(3, p.hp + amount);
   return p.hp - before;
 }
 
-async function applyDamage(roomCode, state, graph, playerId, reason) {
-  const p = state.players[playerId];
-  p.hp = Math.max(0, p.hp - 1);
-  addLog(state, `💔 ${p.zodiac} (${p.name}) mất 1 Mệnh Bài (${reason}) → còn ${p.hp}❤️.`);
-
-  // Chốt 1A: Cơ chế Trọng Thương khi về 0 Mệnh Bài
-  if (p.hp <= 0) {
-    const newHex = computePushBackHex(graph, p.hexId, 4, true);
-    p.hexId = newHex;
-    await discardAllHand(roomCode, state, playerId);
-    p.hp = 2;
-    addLog(state, `🚑 TRỌNG THƯƠNG! ${p.zodiac} lùi 4 ô (không qua cầu), mất hết thẻ trên tay và hồi lại 2❤️.`);
-  }
+function resolveSeasonOfHex(graph, hexId) {
+  const node = graph.nodes[hexId];
+  if (!node) return 'XUAN';
+  if (node.season !== 'BRIDGE') return node.season;
+  const ep = node.endpoints?.[0];
+  return graph.nodes[ep]?.season || 'XUAN';
 }
 
-function placeTrap(state, hexId, type, ownerId) {
-  // Cầu Dài là tuyến an toàn, không thể đặt bẫy.
-  if (hexId.startsWith('BRIDGE:') && hexId.endsWith('_L')) return false;
-  // Cầu Ngắn chỉ chứa tối đa 1 token bẫy.
-  if (hexId.startsWith('BRIDGE:')) {
-    state.traps = state.traps.filter(t => t.hexId !== hexId);
+async function applyDamage(roomCode, state, graph, playerId, reason, allowTalisman = true) {
+  const p = state.players[playerId];
+  if (!p) return { blocked: false, ko: false };
+
+  if (allowTalisman) {
+    const priv = await getPrivateData(roomCode, playerId);
+    const hand = toArray(priv.hand);
+    const idx = hand.indexOf('HO_THAN');
+    if (idx !== -1) {
+      hand.splice(idx, 1);
+      state.supportDiscard.push('HO_THAN');
+      p.handCount = hand.length;
+      await savePrivateData(roomCode, playerId, { ...priv, hand });
+      addLog(state, `🛡️ ${p.zodiac} tự kích hoạt Hộ Thân Phù chặn mất Mệnh Bài!`);
+      return { blocked: true, ko: false };
+    }
   }
-  state.traps.push({ id: 'T_' + Date.now() + Math.random().toString(36).slice(2, 5), hexId, type, ownerId });
-  while (state.traps.length > 4) state.traps.shift();
+
+  p.hp = Math.max(0, p.hp - 1);
+  addLog(state, `💔 ${p.zodiac} mất 1 Mệnh Bài (${reason}) → còn ${p.hp}❤️.`);
+
+  if (p.hp <= 0) {
+    const curSeason = resolveSeasonOfHex(graph, p.hexId);
+    p.hexId = SEASON_ENTRY_HEX[curSeason] || 'XUAN:2,-5';
+    await discardAllHand(roomCode, state, playerId);
+    p.hp = 2;
+    grantTruce(p);
+    addLog(state, `🚑 TRỌNG THƯƠNG! ${p.zodiac} về cửa ngõ ${SEASONS[curSeason]?.name || curSeason}, bỏ hết thẻ, hồi 2❤️ và nhận Miễn Chiến 🛡️!`);
+    return { blocked: false, ko: true };
+  }
+  return { blocked: false, ko: false };
+}
+
+function placeTrap(state, hexId, ownerId) {
+  if (hexId.startsWith('BRIDGE:') && hexId.endsWith('_L')) return false;
+  state.traps = state.traps.filter(t => t.hexId !== hexId);
+  state.traps.push({ id: 'T_' + Date.now() + Math.random().toString(36).slice(2, 5), hexId, type: 'CAM_BAY', ownerId });
+  while (state.traps.length > 5) state.traps.shift();
   return true;
 }
 
 function initNewTurn(state) {
   const activeId = state.turnOrder[state.currentTurnIdx];
   const p = state.players[activeId];
-
-  // Đầu lượt: giảm hồi chiêu & xóa cờ lượt cũ
-  if (p.cooldownTD > 0) p.cooldownTD -= 1;
-  if (p.cooldownHidden > 0) p.cooldownHidden -= 1;
-  if (p.statusFlags.immuneUntilNextTurn) delete p.statusFlags.immuneUntilNextTurn;
-  if (p.statusFlags.guardBonus) delete p.statusFlags.guardBonus;
-  if (p.statusFlags.danRoarBonus) delete p.statusFlags.danRoarBonus;
-  if (p.statusFlags.dauSafeCallout) delete p.statusFlags.dauSafeCallout;
-  if (p.statusFlags.suuImmunePush) delete p.statusFlags.suuImmunePush;
-
-  // Nếu Thìn Thiên [Toàn cục] đảo chiều quay về đúng chủ nhân thì kết thúc & bắt đầu hồi chiêu
-  if (state.reverseUntilPlayerId === activeId) {
-    state.direction = 1;
-    state.reverseUntilPlayerId = null;
-    p.cooldownTD = 1;
-    addLog(state, `🌀 Hô Mưa Gọi Gió kết thúc khi lượt quay lại ${p.zodiac}; chiều đi trở về bình thường.`);
+  if (p?.statusFlags?.truce) {
+    // Đánh dấu Miễn Chiến sẽ hết hạn sau khi người này đi xong lượt của họ
+    p.statusFlags.truceExpiring = true;
   }
-
   state.turn = createFreshTurnObj(activeId);
   state.combat = null;
-  state.callout = null;
+  state.bluff = null;
 }
 
 // =====================================================================
-// 1. BẮT ĐẦU VÁN ĐẤU & CHỌN NGƯỢC VỊ TRÍ XUẤT PHÁT (DRAFT)
+// 1. CHUẨN BỊ ĐẦU VÁN (CHIA 2 THẺ HỖ TRỢ + CHỌN 1 TRONG 2 LÁ TUYỆT MẬT)
 // =====================================================================
 export async function startGame(roomCode, rawState) {
   const state = cloneState(rawState);
   const playerIds = Object.keys(state.players);
   if (playerIds.length < 1) throw new Error('Cần ít nhất 1 người chơi!');
 
-  for (const pid of playerIds) {
-    const p = state.players[pid];
-    p.hexId = null;
-    p.hp = 3;
-    p.cooldownTD = 0;
-    p.cooldownHidden = 0;
-    p.hiddenUses = 0;
-    p.hiddenRevealed = false;
-    p.revealedVariant = null;
-    p.savedSkill = null;
-    p.handCount = 0;
-    p.claimedStations = [];
-    p.pendingSelf = [];
-    p.statusFlags = {};
-    const priv = await getPrivateData(roomCode, pid);
-    await savePrivateData(roomCode, pid, { hiddenChoice: priv.hiddenChoice || 'A', hand: [], peekedSecrets: [] });
-  }
+  state.supportDeck = createShuffledSupportDeck();
+  state.supportDiscard = [];
+  state.secretDeck = createShuffledSecretDeck();
+  state.eventDeck = createShuffledEventDeck();
+  state.traps = [];
   state.lastEvent = null;
   state.winnerId = null;
   state.combat = null;
-  state.pendingSkillChoice = null;
-  state.mapVersion = '3.1';
-  state.callout = null;
-
-  // Tung xúc xắc sắp thứ tự lượt
-  const rolls = playerIds.map(id => ({ id, roll: rollDie() + rollDie() + Math.random() * 0.01 }));
-  rolls.sort((a, b) => b.roll - a.roll);
-  state.turnOrder = rolls.map(r => r.id);
-  state.draftOrder = [...state.turnOrder].reverse(); // Chọn Ngược: người đi cuối chọn ô trước
-  state.draftIdx = 0;
-
-  state.supportDeck = createShuffledSupportDeck();
-  state.supportDiscard = [];
-  state.eventDeck = createShuffledEventDeck();
-  state.traps = [];
+  state.bluff = null;
+  state.mapVersion = '4.0';
+  state.clockHour = 12;
   state.round = 1;
   state.direction = 1;
   state.roundEventTriggered = false;
   state.turnsInRound = 0;
+
+  for (const pid of playerIds) {
+    const p = state.players[pid];
+    p.hexId = null;
+    p.hp = 3;
+    p.hasSecret = true;
+    p.claimedStations = [];
+    p.statusFlags = {};
+
+    const startHand = [];
+    for (let i = 0; i < 2; i++) {
+      if (state.supportDeck.length > 0) startHand.push(state.supportDeck.pop());
+    }
+    p.handCount = startHand.length;
+
+    const sec1 = drawOneSecretFromDeck(state);
+    let sec2 = drawOneSecretFromDeck(state);
+    let guard = 0;
+    while (sec2 === sec1 && guard < 6) {
+      state.secretDeck.unshift(sec2);
+      sec2 = drawOneSecretFromDeck(state);
+      guard++;
+    }
+
+    await savePrivateData(roomCode, pid, {
+      secretCard: sec1,
+      secretOptions: [sec1, sec2],
+      secretLocked: !!p.isBot,
+      hand: startHand
+    });
+  }
+
+  const rolls = playerIds.map(id => ({ id, roll: rollDie() + rollDie() + Math.random() * 0.01 }));
+  rolls.sort((a, b) => b.roll - a.roll);
+  state.turnOrder = rolls.map(r => r.id);
+  state.draftOrder = [...state.turnOrder].reverse();
+  state.draftIdx = 0;
   state.status = 'draft';
 
   const orderNames = state.turnOrder.map((id, i) => `${i + 1}.${state.players[id].zodiac}`).join(' → ');
-  addLog(state, `🎲 Thứ tự đi lượt: ${orderNames}.`);
-  addLog(state, `📍 Giai đoạn Chọn Ngược vị trí: ${state.players[state.draftOrder[0]].zodiac} chọn ô XP trước!`);
+  addLog(state, `🎲 Thứ tự lượt: ${orderNames} (mỗi người nhận 2 Thẻ Hỗ Trợ & chọn 1/2 lá Tuyệt Mật úp kín).`);
+  addLog(state, `📍 Chọn Ngược vị trí xuất phát: ${state.players[state.draftOrder[0]].zodiac} chọn ô XP trước!`);
 
   await savePublicState(roomCode, state);
 }
@@ -299,21 +353,21 @@ export async function pickStartHex(roomCode, rawState, playerId, hexId) {
   if (!START_HEXES.includes(hexId)) return;
 
   state.players[playerId].hexId = hexId;
-  addLog(state, `📍 ${state.players[playerId].zodiac} xuất phát tại ${hexId}.`);
+  addLog(state, `📍 ${state.players[playerId].zodiac} đặt quân tại ${hexId}.`);
   state.draftIdx += 1;
 
   if (state.draftIdx >= state.draftOrder.length) {
     state.status = 'playing';
     state.currentTurnIdx = 0;
     initNewTurn(state);
-    addLog(state, `🏁 Cuộc đua bắt đầu! Lượt của ${state.players[state.turn.playerId].zodiac}.`);
+    addLog(state, `🏁 Cuộc đua v4.0 bắt đầu! Lượt của ${state.players[state.turn.playerId].zodiac}.`);
   }
 
   await savePublicState(roomCode, state);
 }
 
 // =====================================================================
-// 2. BƯỚC 1 – TUNG 3D6 & BƯỚC 2 – CHIA 1 DI CHUYỂN / 2 QUAY KIM
+// 2. BƯỚC 1 – TUNG & CHIA 3 XÚC XẮC + BƯỚC 2 – ĐỒNG HỒ 12 GIỜ TỨC THÌ
 // =====================================================================
 export async function rollThreeDice(roomCode, rawState) {
   const state = cloneState(rawState);
@@ -323,178 +377,152 @@ export async function rollThreeDice(roomCode, rawState) {
   state.turn.dice = [rollDie(), rollDie(), rollDie()];
   state.turn.clockIndices = [1, 2];
   state.turn.moveIndex = 0;
-  state.turn.phase = 'STEP2_SPLIT';
+  state.turn.phase = 'STEP1_SPLIT';
   addLog(state, `🎲 ${p.zodiac} tung 3d6 ra [${state.turn.dice.join(', ')}].`);
   await savePublicState(roomCode, state);
 }
-export const rollFourDice = rollThreeDice;
 
-export async function rerollSelectedDice(roomCode, rawState, indices, useFreeSkill = false, cardIndex = null) {
+export async function rerollSelectedDice(roomCode, rawState, indices, cardIndex) {
   const state = cloneState(rawState);
-  if (!state.turn || state.turn.phase !== 'STEP2_SPLIT') return;
+  if (!state.turn || state.turn.phase !== 'STEP1_SPLIT') return;
   if (!indices || indices.length === 0 || indices.length > 2) return;
+  if (state.turn.cardsUsed >= 2) throw new Error('Đã dùng tối đa 2 Thẻ Hỗ Trợ trong lượt này!');
 
   const pid = state.turn.playerId;
   const p = state.players[pid];
+  const priv = await getPrivateData(roomCode, pid);
+  const hand = toArray(priv.hand);
+  if (hand[cardIndex] !== 'DOI_VAN') return;
 
-  if (useFreeSkill) {
-    if (!p.pendingSelf.includes('HOI_THIEN') || state.turn.rerolledFree) return;
-    p.pendingSelf = p.pendingSelf.filter(x => x !== 'HOI_THIEN');
-    state.turn.rerolledFree = true;
-    addLog(state, `✨ ${p.zodiac} dùng Phúc Lộc tung lại ${indices.length} viên xúc xắc!`);
-  } else {
-    if (state.turn.cardsUsed >= 2) throw new Error('Đã dùng tối đa 2 Thẻ Hỗ Trợ lượt này!');
-    const priv = await getPrivateData(roomCode, pid);
-    const hand = toArray(priv.hand);
-    if (hand[cardIndex] !== 'DOI_VAN') return;
-    hand.splice(cardIndex, 1);
-    state.supportDiscard.push('DOI_VAN');
-    p.handCount = hand.length;
-    state.turn.cardsUsed += 1;
-    await savePrivateData(roomCode, pid, { ...priv, hand });
-    addLog(state, `🃏 ${p.zodiac} dùng Đổi Vận tung lại ${indices.length} viên xúc xắc!`);
-  }
+  hand.splice(cardIndex, 1);
+  state.supportDiscard.push('DOI_VAN');
+  p.handCount = hand.length;
+  state.turn.cardsUsed += 1;
+  await savePrivateData(roomCode, pid, { ...priv, hand });
 
   for (const idx of indices) {
     state.turn.dice[idx] = rollDie();
   }
-  addLog(state, `🎲 Xúc xắc mới: [${state.turn.dice.join(', ')}].`);
+  addLog(state, `🃏 ${p.zodiac} dùng Đổi Vận tung lại → [${state.turn.dice.join(', ')}].`);
   await savePublicState(roomCode, state);
 }
 
-export async function confirmDiceSplit(roomCode, rawState, clockIndices) {
+export async function confirmDiceSplit(roomCode, rawState, graph, clockIndices) {
   const state = cloneState(rawState);
-  if (!state.turn || state.turn.phase !== 'STEP2_SPLIT') return;
+  if (!state.turn || state.turn.phase !== 'STEP1_SPLIT') return;
   if (!clockIndices || clockIndices.length !== 2) return;
 
+  const pid = state.turn.playerId;
+  const p = state.players[pid];
   const dice = state.turn.dice;
   const moveIndices = [0, 1, 2].filter(i => !clockIndices.includes(i));
   const moveIndex = moveIndices[0] ?? 0;
   const clockSum = dice[clockIndices[0]] + dice[clockIndices[1]];
   const moveSum = dice[moveIndex];
-  const hasDicePair = dice.length >= 3 && (dice[0] === dice[1] || dice[1] === dice[2] || dice[0] === dice[2]);
-  const isDiceTriple = dice.length >= 3 && (dice[0] === dice[1] && dice[1] === dice[2]);
 
   state.turn.clockIndices = clockIndices;
   state.turn.moveIndex = moveIndex;
   state.turn.clockSum = clockSum;
   state.turn.moveSum = moveSum;
-  state.turn.isMovePair = hasDicePair;
-  state.turn.isDiceTriple = isDiceTriple;
 
-  // Bước 3: Quay kim đồng hồ ngay
-  state.clockHour = ((state.clockHour - 1 + clockSum) % 24) + 1;
-  state.turn.phase = 'STEP3_CLOCK';
+  state.clockHour = ((state.clockHour - 1 + clockSum) % 12) + 1;
+  const hrZodiac = ZODIACS[state.clockHour - 1];
+  const sector = getClockSeason(state.clockHour);
+  addLog(state, `⏰ ${p.zodiac} chọn đi ${moveSum} bước & quay kim +${clockSum}h → ${state.clockHour}h (${hrZodiac} · Cung ${SEASONS[sector]?.name}).`);
 
-  const hrZodiac = ZODIACS[(state.clockHour - 1) % 12];
-  const hrKind = state.clockHour <= 12 ? 'Thiên' : 'Địa';
-  addLog(state, `⏰ Kim quay +${clockSum}h (xúc xắc [${dice[clockIndices[0]]}, ${dice[clockIndices[1]]}]) → dừng tại ${state.clockHour}h (${hrZodiac} – ${hrKind}). Di chuyển: ${moveSum} MP (viên ${dice[moveIndex]}).`);
-
-  await savePublicState(roomCode, state);
-}
-
-// Bẻ Kim Đồng Hồ ở Bước 3
-export async function bendClockCard(roomCode, rawState, delta, cardIndex) {
-  const state = cloneState(rawState);
-  if (!state.turn || state.turn.phase !== 'STEP3_CLOCK') return;
-  if (state.turn.cardsUsed >= 2) throw new Error('Đã dùng tối đa 2 Thẻ Hỗ Trợ lượt này!');
-
-  const pid = state.turn.playerId;
+  // Nếu người chơi đang cầm thẻ Bẻ Kim Đồng Hồ -> dừng nhịp ngắn ở Bước 2 để hỏi có muốn bẻ ±1h không.
+  // Ngược lại (90% lượt chơi): tự động kích hoạt giờ đồng hồ và vào thẳng Bước 3 Di chuyển!
   const priv = await getPrivateData(roomCode, pid);
   const hand = toArray(priv.hand);
-  if (hand[cardIndex] !== 'BE_KIM') return;
-  hand.splice(cardIndex, 1);
-  state.supportDiscard.push('BE_KIM');
-  state.players[pid].handCount = hand.length;
-  state.turn.cardsUsed += 1;
-  await savePrivateData(roomCode, pid, { ...priv, hand });
+  const hasBendCard = !p.isBot && state.turn.cardsUsed < 2 && hand.includes('BE_KIM');
 
-  state.clockHour = ((state.clockHour - 1 + delta + 24) % 24) + 1;
-  state.turn.bendedClock = true;
-  addLog(state, `🃏 ${state.players[pid].zodiac} dùng Bẻ Kim Đồng Hồ (${delta > 0 ? '+1h' : '-1h'}) → ${state.clockHour}h (không kích hoạt vạch mới).`);
+  if (hasBendCard) {
+    state.turn.phase = 'STEP2_CLOCK';
+  } else {
+    await resolveClockEffectInternal(roomCode, state, graph);
+  }
+
   await savePublicState(roomCode, state);
 }
 
-// =====================================================================
-// 3. BƯỚC 4 – KÍCH HOẠT GIỜ ĐỒNG HỒ, SỰ KIỆN & LINH KHÍ THỜI GIAN
-// =====================================================================
-async function triggerEventCard(roomCode, state, graph, actorId) {
+export async function bendClockAndResolve(roomCode, rawState, graph, delta = 0, cardIndex = null) {
+  const state = cloneState(rawState);
+  if (!state.turn || state.turn.phase !== 'STEP2_CLOCK') return;
+  const pid = state.turn.playerId;
+  const p = state.players[pid];
+
+  if (delta !== 0) {
+    if (state.turn.cardsUsed >= 2) throw new Error('Đã dùng tối đa 2 Thẻ Hỗ Trợ trong lượt này!');
+    const priv = await getPrivateData(roomCode, pid);
+    const hand = toArray(priv.hand);
+    const idx = (cardIndex !== null && hand[cardIndex] === 'BE_KIM') ? cardIndex : hand.indexOf('BE_KIM');
+    if (idx === -1) throw new Error('Bạn không có thẻ Bẻ Kim Đồng Hồ!');
+
+    hand.splice(idx, 1);
+    state.supportDiscard.push('BE_KIM');
+    p.handCount = hand.length;
+    state.turn.cardsUsed += 1;
+    await savePrivateData(roomCode, pid, { ...priv, hand });
+
+    state.clockHour = ((state.clockHour - 1 + delta + 12) % 12) + 1;
+    addLog(state, `🃏 ${p.zodiac} dùng Bẻ Kim (${delta > 0 ? '+1h' : '-1h'}) → chỉnh kim sang ${state.clockHour}h (${ZODIACS[state.clockHour - 1]})!`);
+  }
+
+  await resolveClockEffectInternal(roomCode, state, graph);
+  await savePublicState(roomCode, state);
+}
+
+async function triggerEventCard(roomCode, state, graph) {
   if (state.eventDeck.length === 0) state.eventDeck = createShuffledEventDeck();
   const evId = state.eventDeck.pop();
   const ev = EVENT_CARDS.find(e => e.id === evId);
+  if (!ev) return;
+
   state.lastEvent = ev;
   state.roundEventTriggered = true;
-  addLog(state, `⚡ SỰ KIỆN: ${ev.name} — ${ev.desc}`);
+  addLog(state, `⚡ THIÊN THỜI: ${ev.name} — ${ev.desc}`);
 
   const playersArr = Object.values(state.players);
-  const { leaders, lastPlace } = getRankings(state, graph);
+  const { sorted, leaders, lastPlace } = getRankings(state, graph);
 
   switch (evId) {
-    case 'NHAT_THUC':
-      state.clockHour = ((state.clockHour - 1 - 6 + 24) % 24) + 1;
-      break;
-    case 'NGUYET_THUC':
-      for (const p of playersArr) p.cooldownTD = 0;
-      break;
-    case 'KHE_NUT': {
-      const extra = rollDie();
-      if (state.turn) state.turn.bonusMp += extra;
-      addLog(state, `⚡ Khe Nứt Thời Gian cộng thêm +${extra} MP!`);
-      break;
-    }
-    case 'MUA_LOC':
-      for (const p of playersArr) {
-        const s = graph.nodes[p.hexId]?.season;
-        if (s === 'XUAN' || s === 'HA') await drawSupportCards(roomCode, state, p.id, 1);
+    case 'THUAN_GIO':
+      for (const item of sorted) {
+        const p = state.players[item.id];
+        if (!p?.hexId) continue;
+        applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 1), 'Thuận Gió');
+        if (state.status === 'finished') break;
       }
       break;
-    case 'THIEN_THACH':
+    case 'MUA_LOC':
       for (const p of playersArr) {
-        const t = graph.nodes[p.hexId]?.terrain;
-        if (['xuan_plain', 'ha_plain', 'thu_plain', 'dong_plain'].includes(t)) {
+        if ((p.handCount || 0) < 3) await drawSupportCards(roomCode, state, p.id, 1);
+      }
+      break;
+    case 'CHUYEN_GIO':
+      state.direction *= -1;
+      addLog(state, `🔄 Mũi Tên Chiều Lượt lật sang: ${state.direction === -1 ? 'NGƯỢC CHIỀU ↺' : 'THUẬN CHIỀU ↻'}!`);
+      break;
+    case 'DAI_XA':
+      for (const p of playersArr) {
+        if (p.hp === 1) healHp(state, p.id, 1);
+      }
+      break;
+    case 'THIEN_LOI':
+      for (const lid of leaders) {
+        const p = state.players[lid];
+        if (p?.hexId && !p.statusFlags?.truce) {
           p.hexId = computePushBackHex(graph, p.hexId, 2, false);
         }
       }
       break;
-    case 'BAO_TUYET':
-      state.blizzardRoundsLeft = 1;
-      break;
-    case 'HUYET_CHIEN': {
-      const leaderDist = graph.nodes[state.players[leaders[0]].hexId].distToFinish;
+    case 'CAU_VONG':
       for (const lid of lastPlace) {
         if (leaders.includes(lid)) continue;
         const p = state.players[lid];
-        const diff = Math.max(0, graph.nodes[p.hexId].distToFinish - leaderDist - 1);
-        const steps = Math.min(6, diff);
-        if (steps > 0) applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, steps), 'Huyết Chiến');
+        if (p?.hexId) applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 2), 'Cầu Vồng');
       }
       break;
-    }
-    case 'THOI_KHONG':
-      if (state.direction === -1) {
-        state.direction = 1;
-        state.reverseUntilPlayerId = null;
-        state.reverseRoundsLeft = 0;
-      } else {
-        state.direction = -1;
-        state.reverseRoundsLeft = 1;
-      }
-      break;
-    case 'DAI_XA':
-      for (const p of playersArr) {
-        if (p.hp === 1) healHp(state, graph, p.id, 1);
-      }
-      break;
-    case 'CUONG_PHONG': {
-      const { sorted } = getRankings(state, graph);
-      for (const item of sorted) {
-        const p = state.players[item.id];
-        if (!p?.hexId) continue;
-        applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 2), 'Cuồng Phong');
-        if (state.status === 'finished') break;
-      }
-      break;
-    }
     case 'SUONG_MU_HL': {
       const order = state.turnOrder;
       if (order.length >= 2) {
@@ -518,301 +546,180 @@ async function triggerEventCard(roomCode, state, graph, actorId) {
       }
       break;
     }
-    case 'THIEN_LOI':
-      for (const lid of leaders) {
-        const p = state.players[lid];
-        p.hexId = computePushBackHex(graph, p.hexId, 3, false);
+    case 'QUANG_MAY':
+      state.traps = [];
+      for (const p of playersArr) {
+        if (p.statusFlags) delete p.statusFlags.poisoned;
       }
       break;
   }
 }
 
-async function triggerZodiacClockSkill(roomCode, state, graph, owner, isThien) {
+async function triggerZodiacTalent(roomCode, state, graph, owner) {
   const z = owner.zodiac;
-  const info = isThien ? ZODIAC_DATA[z].thien : ZODIAC_DATA[z].dia;
-  addLog(state, `🌟 Kích hoạt ${z} (${isThien ? 'Thiên' : 'Địa'}): ${info.name} — ${info.desc}`);
+  const skill = ZODIAC_DATA[z]?.skill;
+  if (!skill || !owner.hexId) return;
 
-  if (isThien && z !== 'Thìn' && z !== 'Thân') {
-    state.lastThienZodiac = z;
+  addLog(state, `🌟 Thiên Phú ${z} (${ZODIAC_DATA[z].hour}h – ${skill.name}): ${skill.desc}`);
+
+  const allOthers = Object.values(state.players).filter(o => o.id !== owner.id && o.hexId);
+  const attackableOthers = allOthers.filter(o => !o.statusFlags?.truce);
+  const nearestAny = [...allOthers].sort((a, b) => getHexDistance(graph, owner.hexId, a.hexId) - getHexDistance(graph, owner.hexId, b.hexId))[0];
+  const nearestTarget = [...attackableOthers].sort((a, b) => getHexDistance(graph, owner.hexId, a.hexId) - getHexDistance(graph, owner.hexId, b.hexId))[0];
+
+  switch (z) {
+    case 'Tý':
+      applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 2), 'Lanh Lẹ');
+      break;
+    case 'Sửu':
+      if (nearestTarget && getHexDistance(graph, owner.hexId, nearestTarget.hexId) <= 2) {
+        nearestTarget.hexId = computePushBackHex(graph, nearestTarget.hexId, 2, false);
+        addLog(state, `🐂 Sửu húc bật ${nearestTarget.zodiac} lùi 2 ô!`);
+      } else {
+        applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 1), 'Húc Bật');
+      }
+      break;
+    case 'Dần':
+      if (state.turn?.playerId === owner.id) {
+        state.turn.combatBonusTurn = (state.turn.combatBonusTurn || 0) + 2;
+      }
+      if (nearestTarget && getHexDistance(graph, owner.hexId, nearestTarget.hexId) <= 2) {
+        nearestTarget.hexId = computePushBackHex(graph, nearestTarget.hexId, 1, false);
+        applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 1), 'Hổ Uy');
+        addLog(state, `🐅 Dần gầm đẩy ${nearestTarget.zodiac} lùi 1 ô và tiến +1 ô!`);
+      } else {
+        applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 2), 'Hổ Uy');
+      }
+      break;
+    case 'Mão': {
+      const myDist = graph.nodes[owner.hexId]?.distToFinish ?? 999;
+      const aheadNear = allOthers
+        .filter(o => (graph.nodes[o.hexId]?.distToFinish ?? 999) < myDist && getHexDistance(graph, owner.hexId, o.hexId) <= 3)
+        .sort((a, b) => getHexDistance(graph, owner.hexId, a.hexId) - getHexDistance(graph, owner.hexId, b.hexId))[0];
+      if (aheadNear) {
+        const leapHex = computeAdvanceHex(graph, aheadNear.hexId, 1);
+        const steps = Math.min(3, Math.max(1, myDist - (graph.nodes[leapHex]?.distToFinish ?? myDist)));
+        applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, steps), 'Nhảy Cóc');
+        addLog(state, `🐇 Mão nhảy vọt qua đầu ${aheadNear.zodiac} (+${steps} ô)!`);
+      } else {
+        applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 1), 'Nhảy Cóc');
+      }
+      break;
+    }
+    case 'Thìn':
+      state.direction *= -1;
+      applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 1), 'Chuyển Gió');
+      addLog(state, `🐉 Thìn lật Mũi Tên Chiều Lượt sang ${state.direction === -1 ? 'NGƯỢC CHIỀU ↺' : 'THUẬN CHIỀU ↻'} và tiến +1 ô!`);
+      break;
+    case 'Tỵ':
+      if (nearestTarget && getHexDistance(graph, owner.hexId, nearestTarget.hexId) <= 3) {
+        nearestTarget.statusFlags.poisoned = true;
+        addLog(state, `🐍 Tỵ đặt token Độc ☠️ (-2 bước lượt tới) lên ${nearestTarget.zodiac}!`);
+      } else {
+        await drawSupportCards(roomCode, state, owner.id, 1);
+        addLog(state, `🐍 Không có mục tiêu trong 3 ô — Tỵ rút 1 Thẻ Hỗ Trợ!`);
+      }
+      break;
+    case 'Ngọ': {
+      const steps = resolveSeasonOfHex(graph, owner.hexId) === 'HA' ? 3 : 2;
+      applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, steps), 'Phi Nước Đại');
+      break;
+    }
+    case 'Mùi':
+      healHp(state, owner.id, 1);
+      applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 1), 'Đàn Ấm');
+      if (nearestAny && state.status !== 'finished') {
+        healHp(state, nearestAny.id, 1);
+        applySkillRelocation(state, graph, nearestAny, computeAdvanceHex(graph, nearestAny.hexId, 1), 'Đàn Ấm');
+      }
+      break;
+    case 'Thân': {
+      const cardHolder = [...attackableOthers]
+        .filter(o => (o.handCount || 0) > 0)
+        .sort((a, b) => getHexDistance(graph, owner.hexId, a.hexId) - getHexDistance(graph, owner.hexId, b.hexId))[0];
+      if (cardHolder) {
+        const stolen = await stealRandomCard(roomCode, state, owner.id, cardHolder.id);
+        if (stolen) addLog(state, `🐒 Thân nhanh tay cướp [${stolen}] từ ${cardHolder.zodiac}!`);
+      } else {
+        await drawSupportCards(roomCode, state, owner.id, 1);
+        addLog(state, `🐒 Đối thủ không có thẻ — Thân rút 1 thẻ từ chồng bài!`);
+      }
+      break;
+    }
+    case 'Dậu':
+      state.traps = [];
+      await drawSupportCards(roomCode, state, owner.id, 2);
+      addLog(state, `🐓 Dậu rút 2 Thẻ Hỗ Trợ và quét sạch toàn bộ Cạm Bẫy trên bàn!`);
+      break;
+    case 'Tuất': {
+      const { leaders } = getRankings(state, graph);
+      if (!leaders.includes(owner.id)) {
+        applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 2), 'Truy Đuổi');
+      } else if (nearestTarget) {
+        nearestTarget.hexId = computePushBackHex(graph, nearestTarget.hexId, 1, false);
+        addLog(state, `🐕 Tuất đang giữ Hạng 1 nên gầm đẩy ${nearestTarget.zodiac} lùi 1 ô!`);
+      }
+      break;
+    }
+    case 'Hợi':
+      if (owner.hp < 3) {
+        healHp(state, owner.id, 1);
+        addLog(state, `🐖 Hợi An Nhàn hồi +1❤️ (hiện ${owner.hp}❤️)!`);
+      } else {
+        await drawSupportCards(roomCode, state, owner.id, 1);
+        addLog(state, `🐖 Hợi đã đầy 3❤️ nên rút 1 Thẻ Hỗ Trợ!`);
+      }
+      break;
   }
+}
 
-  // Các kỹ năng [Tự thân] lưu vào pendingSelf
-  if (info.type === 'Tự thân') {
-    const key = `${z}_${isThien ? 'THIEN' : 'DIA'}`;
-    if (z === 'Hợi' && isThien) {
-      if (!owner.pendingSelf.includes('HOI_THIEN')) owner.pendingSelf.push('HOI_THIEN');
-    } else if (z === 'Tỵ' && isThien) {
-      // Lột xác xóa debuff và rút 1 thẻ ngay
-      delete owner.statusFlags.poisoned;
+async function resolveClockEffectInternal(roomCode, state, graph) {
+  const hr = state.clockHour;
+  const hrZodiac = ZODIACS[hr - 1];
+  const sectorSeason = getClockSeason(hr);
+  const owner = Object.values(state.players).find(p => p.zodiac === hrZodiac);
+  const activeId = state.turn.playerId;
+
+  if (owner) {
+    await triggerZodiacTalent(roomCode, state, graph, owner);
+    if (owner.id === activeId && state.status !== 'finished') {
       await drawSupportCards(roomCode, state, owner.id, 1);
-    } else {
-      if (!owner.pendingSelf.includes(key)) owner.pendingSelf.push(key);
+      addLog(state, `✨ Đúng Giờ Vàng của chính mình! ${owner.zodiac} được thưởng thêm 1 Thẻ Hỗ Trợ!`);
     }
-    owner.cooldownTD = 1;
-    return;
-  }
-
-  // Các kỹ năng [Tức thời] và [Toàn cục]
-  const others = Object.values(state.players).filter(o => o.id !== owner.id && !o.statusFlags.immuneUntilNextTurn);
-  const nearest = [...others].sort((a, b) => getHexDistance(graph, owner.hexId, a.hexId) - getHexDistance(graph, owner.hexId, b.hexId))[0];
-
-  if (z === 'Tý' && isThien) {
-    owner.statusFlags.immuneUntilNextTurn = true;
-  } else if (z === 'Sửu' && !isThien) {
-    for (const o of others) {
-      if (getHexDistance(graph, owner.hexId, o.hexId) <= 1) {
-        o.hexId = computePushBackHex(graph, o.hexId, 1, false);
-      }
-    }
-  } else if (z === 'Dần' && isThien) {
-    let cleared = 0;
-    for (const o of others) {
-      if (o.pendingSelf.length > 0) {
-        cleared += o.pendingSelf.length;
-        o.pendingSelf = [];
-      }
-    }
-    if (cleared > 0) owner.statusFlags.danRoarBonus = 2;
-  } else if (z === 'Mão' && isThien) {
-    if (nearest && graph.nodes[nearest.hexId].distToFinish < graph.nodes[owner.hexId].distToFinish) {
-      if (applySkillSwap(state, graph, owner, nearest, 'Ảo Ảnh')) {
-        addLog(state, `🐇 Mão hoán đổi vị trí với ${nearest.zodiac}!`);
-      }
-    }
-  } else if (z === 'Thìn' && isThien) {
-    if (state.direction === -1) {
-      state.direction = 1;
-      state.reverseUntilPlayerId = null;
-      state.reverseRoundsLeft = 0;
-      owner.cooldownTD = 1;
-    } else {
-      state.direction = -1;
-      state.reverseUntilPlayerId = owner.id;
-      return; // [Toàn cục] chưa đặt hồi chiêu đến khi quay lại Thìn
-    }
-  } else if (z === 'Thìn' && !isThien) {
-    if (!placeTrap(state, owner.hexId, 'VUNG_CAM', owner.id)) addLog(state, '🛡️ Cầu Dài an toàn: không thể đặt Vùng Cấm tại đây.');
-  } else if (z === 'Tỵ' && !isThien) {
-    if (!placeTrap(state, owner.hexId, 'DOC', owner.id)) addLog(state, '🛡️ Cầu Dài an toàn: không thể đặt Bẫy Độc tại đây.');
-  } else if (z === 'Mùi' && isThien) {
-    applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 1), 'Cầu Nguyện');
-    if (nearest) applySkillRelocation(state, graph, nearest, computeAdvanceHex(graph, nearest.hexId, 1), 'Cầu Nguyện');
-  } else if (z === 'Thân' && isThien) {
-    if (state.lastThienZodiac && state.lastThienZodiac !== 'Thìn') {
-      addLog(state, `🐒 Thân sao chép kỹ năng Thiên của ${state.lastThienZodiac}!`);
-      const fakeOwner = { ...owner, zodiac: state.lastThienZodiac };
-      await triggerZodiacClockSkill(roomCode, state, graph, fakeOwner, true);
-      owner.hexId = fakeOwner.hexId;
-      owner.statusFlags = fakeOwner.statusFlags;
-      owner.pendingSelf = fakeOwner.pendingSelf;
-    } else if (state.turn.playerId === owner.id) {
-      state.turn.bonusMp += 2;
-    }
-  } else if (z === 'Thân' && !isThien) {
-    if (nearest) {
-      const stolen = await stealRandomCard(roomCode, state, owner.id, nearest.id);
-      if (stolen) addLog(state, `🐒 Thân trộm được [${stolen}] từ ${nearest.zodiac}!`);
-      else {
-        nearest.hexId = computePushBackHex(graph, nearest.hexId, 1, false);
-        addLog(state, `🐒 ${nearest.zodiac} không có thẻ nên bị Thân đẩy lùi 1 ô!`);
-      }
-    }
-  } else if (z === 'Dậu' && isThien) {
-    state.clockHour = ((state.clockHour - 1 + 1) % 24) + 1;
-    await drawSupportCards(roomCode, state, owner.id, 1);
-  } else if (z === 'Dậu' && !isThien) {
-    const count = state.traps.length;
-    state.traps = [];
-    const steps = Math.max(1, Math.min(3, count));
-    applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, steps), 'Gáy Sáng');
-  } else if (z === 'Tuất' && isThien) {
-    applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 2), 'Trung Nghĩa');
-  } else if (z === 'Tuất' && !isThien) {
-    owner.statusFlags.guardBonus = 3;
-  }
-
-  owner.cooldownTD = 1;
-}
-
-export async function proceedToStep4(roomCode, rawState, graph) {
-  const state = cloneState(rawState);
-  if (!state.turn || state.turn.phase !== 'STEP3_CLOCK') return;
-
-  state.turn.phase = 'STEP4_ACTION';
-
-  if (!state.turn.bendedClock) {
-    const hrZodiac = ZODIACS[(state.clockHour - 1) % 12];
-    const isThien = state.clockHour <= 12;
-    const owner = Object.values(state.players).find(p => p.zodiac === hrZodiac);
-
-    if (owner) {
-      if (owner.cooldownTD > 0) {
-        addLog(state, `⏳ ${owner.zodiac} đang hồi chiêu Thiên/Địa — không kích hoạt.`);
-      } else {
-        const info = isThien ? ZODIAC_DATA[owner.zodiac].thien : ZODIAC_DATA[owner.zodiac].dia;
-        if (owner.isBot) {
-          // Bot tự quyết: nếu chiêu Tự thân mà không phải lượt của Bot, lưu lại cho vòng sau
-          if (info.type === 'Tự thân' && state.turn.playerId !== owner.id) {
-            owner.savedSkill = { isThien, zodiac: owner.zodiac, name: info.name, type: info.type, desc: info.desc };
-            addLog(state, `💾 ${owner.zodiac} (Bot) quyết định GIỮ LẠI kỹ năng ${isThien ? 'Thiên' : 'Địa'} [${info.name}] cho vòng sau!`);
-          } else {
-            await triggerZodiacClockSkill(roomCode, state, graph, owner, isThien);
-          }
-        } else {
-          // Người chơi được lựa chọn: Sử dụng luôn hoặc Giữ lại cho vòng sau
-          state.pendingSkillChoice = {
-            playerId: owner.id,
-            zodiac: owner.zodiac,
-            isThien,
-            name: info.name,
-            type: info.type,
-            desc: info.desc
-          };
-          addLog(state, `⏰ Vào giờ ${owner.zodiac} (${isThien ? 'Thiên' : 'Địa'} – ${info.name})! ${owner.zodiac} có thể chọn DÙNG LUÔN hoặc GIỮ LẠI cho vòng sau.`);
-        }
-      }
-    } else {
-      // Giờ Trống
-      if (!state.roundEventTriggered) {
-        await triggerEventCard(roomCode, state, graph, state.turn.playerId);
-      } else {
-        // Chốt 3A: Linh Khí Thời Gian
-        state.turn.linhKhiPending = true;
-        addLog(state, `✨ Giờ Trống (đã có Sự Kiện vòng này) → ${state.players[state.turn.playerId].zodiac} nhận Linh Khí Thời Gian!`);
-      }
-    }
-  }
-
-  await savePublicState(roomCode, state);
-}
-
-// Giải quyết lựa chọn của con giáp khi vào giờ: Dùng luôn hoặc Giữ lại cho vòng sau
-export async function resolveSkillChoice(roomCode, rawState, graph, choice) {
-  const state = cloneState(rawState);
-  if (!state.pendingSkillChoice) return;
-  const sc = state.pendingSkillChoice;
-  const owner = state.players[sc.playerId];
-  if (!owner) return;
-
-  const isThien = sc.isThien;
-  const z = sc.zodiac;
-  const name = sc.name;
-
-  if (choice === 'USE') {
-    delete state.pendingSkillChoice;
-    addLog(state, `⚡ ${owner.zodiac} (${owner.name}) chọn SỬ DỤNG LUÔN kỹ năng [${name}]!`);
-    await triggerZodiacClockSkill(roomCode, state, graph, owner, isThien);
-  } else if (choice === 'SAVE') {
-    owner.savedSkill = { isThien, zodiac: z, name: sc.name, type: sc.type, desc: sc.desc };
-    delete state.pendingSkillChoice;
-    addLog(state, `💾 ${owner.zodiac} (${owner.name}) đã GIỮ LẠI kỹ năng ${isThien ? 'Thiên' : 'Địa'} [${name}] cho vòng sau (không cần quay vào giờ nữa)!`);
-  } else if (choice === 'KEEP_OLD') {
-    delete state.pendingSkillChoice;
-    addLog(state, `👌 ${owner.zodiac} giữ nguyên kỹ năng đang lưu trữ [${owner.savedSkill?.name}].`);
-  }
-
-  await savePublicState(roomCode, state);
-}
-
-// Kích hoạt kỹ năng Thiên/Địa đã lưu trữ từ trước
-export async function useSavedSkill(roomCode, rawState, graph, playerId) {
-  const state = cloneState(rawState);
-  const p = state.players[playerId];
-  if (!p) throw new Error('Không tìm thấy người chơi!');
-  if (!p.savedSkill) throw new Error('Bạn không có kỹ năng nào đang được giữ!');
-  if (p.cooldownTD > 0) throw new Error('Kỹ năng Thiên/Địa đang hồi chiêu!');
-
-  const saved = p.savedSkill;
-  delete p.savedSkill;
-
-  addLog(state, `✨ ${p.zodiac} (${p.name}) KÍCH HOẠT KỸ NĂNG ĐÃ GIỮ: ${saved.isThien ? 'Thiên' : 'Địa'} [${saved.name}]!`);
-
-  // Nếu đang ở Bước 5 của chính mình và là kỹ năng Tự thân, áp dụng trực tiếp hiệu ứng
-  const isMyStep5 = state.turn && state.turn.playerId === playerId && state.turn.phase === 'STEP5_MOVE';
-  if (isMyStep5 && saved.type === 'Tự thân') {
-    applySelfSkillEffectInStep5(state, graph, p, saved.zodiac, saved.isThien);
-    p.cooldownTD = 1;
   } else {
-    await triggerZodiacClockSkill(roomCode, state, graph, p, saved.isThien);
-  }
-
-  await savePublicState(roomCode, state);
-  return state;
-}
-
-function applySelfSkillEffectInStep5(state, graph, p, zodiac, isThien) {
-  if (zodiac === 'Sửu' && isThien) {
-    const rankings = getRankings(state, graph);
-    const isLast = rankings.lastPlace.includes(p.id);
-    const leaderDist = graph.nodes[rankings.leaders[0]]?.distToFinish ?? 0;
-    const myDist = graph.nodes[p.hexId]?.distToFinish ?? 0;
-    const bonus = (isLast || (myDist - leaderDist >= 4)) ? 3 : 1;
-    state.turn.bonusMp += bonus;
-    addLog(state, `🐂 Sửu kích hoạt Thiên Mệnh (+${bonus} MP)!`);
-  } else if (zodiac === 'Ngọ' && isThien) {
-    if (state.turn.isDiceTriple) {
-      state.turn.bonusMp += 5;
-      addLog(state, `🐎 Ngọ kích hoạt Thiên Mã (bộ ba xúc xắc → +5 MP)!`);
-    } else if (state.turn.isMovePair) {
-      state.turn.bonusMp += 3;
-      addLog(state, `🐎 Ngọ kích hoạt Thiên Mã (có đôi xúc xắc → +3 MP)!`);
+    // Giờ Vô Chủ -> Cộng hưởng Cung Mùa (+1 ô cho ai đang đứng đúng Mùa đó; nếu chưa ai ở mùa đó thì người đi lượt +1 bước)
+    const inSector = Object.values(state.players).filter(p => p.hexId && resolveSeasonOfHex(graph, p.hexId) === sectorSeason);
+    if (inSector.length > 0) {
+      const names = [];
+      for (const p of inSector) {
+        applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 1), `Cung ${SEASONS[sectorSeason]?.name}`);
+        names.push(p.zodiac);
+        if (state.status === 'finished') break;
+      }
+      addLog(state, `🧭 Cộng hưởng Cung ${SEASONS[sectorSeason]?.name} (${hr}h trống): ${names.join(', ')} đang đứng đúng mùa được tiến +1 ô!`);
     } else {
-      addLog(state, `🐎 Ngọ dùng Thiên Mã nhưng 3 viên xúc xắc không có đôi nào.`);
+      state.turn.bonusMp += 1;
+      addLog(state, `🧭 Cung ${SEASONS[sectorSeason]?.name} (${hr}h trống): Chưa ai ở mùa này → ${state.players[activeId].zodiac} nhận +1 bước Thuận Gió!`);
     }
-  } else if (zodiac === 'Ngọ' && !isThien) {
-    state.turn.flatCostOne = true;
-    state.turn.ignoreThuLock = true;
-    state.turn.ignoreLava = true;
-    state.turn.ignoreTraps = true;
-    addLog(state, `🐎 Ngọ kích hoạt Nước Đại (mọi ô 1 MP, xuyên bẫy)!`);
-  } else if (zodiac === 'Tý' && !isThien) {
-    p.pendingSelf = toArray(p.pendingSelf);
-    if (!p.pendingSelf.includes('Tý_DIA')) p.pendingSelf.push('Tý_DIA');
-    addLog(state, `🐀 Tý sẵn sàng Đào Hang (có thể nhảy sau lưng đối thủ phía trước thay cho di chuyển)!`);
-  } else if (zodiac === 'Mão' && !isThien) {
-    state.turn.bonusMp += 2;
-    addLog(state, `🐇 Mão kích hoạt Nhảy Bật (+2 MP)!`);
-  } else if (zodiac === 'Dần' && !isThien) {
-    state.turn.danHuntActive = true;
-    addLog(state, `🐅 Dần kích hoạt Vồ Mồi (lao tới đối thủ trong 2 ô với +2 điểm)!`);
-  } else if (zodiac === 'Tỵ' && isThien) {
-    delete p.statusFlags.poisoned;
-    addLog(state, `🐍 Tỵ Lột Xác xóa bỏ độc và hiệu ứng bất lợi!`);
-  } else if (zodiac === 'Hợi' && !isThien) {
-    p.pendingSelf = toArray(p.pendingSelf);
-    if (!p.pendingSelf.includes('Hợi_DIA')) p.pendingSelf.push('Hợi_DIA');
-    addLog(state, `🐷 Hợi kích hoạt An Nhàn (hồi 1❤️ nếu đi ≤ 2 ô hoặc đứng yên).`);
-  } else if (zodiac === 'Mùi' && !isThien) {
-    p.pendingSelf = toArray(p.pendingSelf);
-    if (!p.pendingSelf.includes('Mùi_DIA')) p.pendingSelf.push('Mùi_DIA');
-    addLog(state, `🐑 Mùi kích hoạt Bầy Đàn (rút 1 Thẻ nếu dừng cạnh người khác).`);
-  }
-}
 
-export async function chooseLinhKhi(roomCode, rawState, choice) {
-  const state = cloneState(rawState);
-  if (!state.turn || !state.turn.linhKhiPending) return;
-  const p = state.players[state.turn.playerId];
-  state.turn.linhKhiPending = false;
-
-  if (choice === 'MP') {
-    state.turn.bonusMp += 1;
-    addLog(state, `✨ ${p.zodiac} chọn Linh Khí: +1 MP lượt này.`);
-  } else {
-    const delta = choice === 'CLOCK_PLUS' ? 1 : -1;
-    state.clockHour = ((state.clockHour - 1 + delta + 24) % 24) + 1;
-    addLog(state, `✨ ${p.zodiac} chọn Linh Khí: xoay kim ${delta > 0 ? '+1h' : '-1h'} → ${state.clockHour}h.`);
+    if (!state.roundEventTriggered && state.status !== 'finished') {
+      await triggerEventCard(roomCode, state, graph);
+    }
   }
-  await savePublicState(roomCode, state);
+
+  if (state.status !== 'finished') {
+    state.turn.phase = 'STEP3_MOVE';
+  }
 }
 
 // =====================================================================
-// 4. DÙNG THẺ HỖ TRỢ (BƯỚC 4 & BƯỚC 5) + BỎ THẺ KHI QUÁ 4 LÁ
+// 3. BƯỚC 3 – THẺ HỖ TRỢ, TUYỆT MẬT (BLUFF) & DI CHUYỂN
 // =====================================================================
 export async function playSupportCard(roomCode, rawState, graph, playerId, cardIndex, targetId = null) {
   const state = cloneState(rawState);
   const turn = state.turn;
   if (!turn || turn.playerId !== playerId) throw new Error('Không phải lượt của bạn!');
+  if (turn.phase !== 'STEP3_MOVE') throw new Error('Thẻ này chỉ dùng ở Bước 3 trước khi di chuyển!');
   if (turn.cardsUsed >= 2) throw new Error('Mỗi lượt chỉ được dùng tối đa 2 Thẻ Hỗ Trợ!');
 
   const priv = await getPrivateData(roomCode, playerId);
@@ -822,60 +729,31 @@ export async function playSupportCard(roomCode, rawState, graph, playerId, cardI
   if (!def) return;
 
   const p = state.players[playerId];
-  const others = Object.values(state.players).filter(o => o.id !== playerId && !o.statusFlags.immuneUntilNextTurn);
-
-  const isActionCard = ['THAN_HANH', 'GIO_MUA', 'HOI_SINH', 'DICH_CHUYEN', 'CAM_BAY', 'KHOA_CHIEU', 'DOAT_BAO'].includes(cardId)
-    || ['STEP4', 'STEP5', 'ACTION'].includes(def.timing);
-
-  if (isActionCard) {
-    if (turn.phase !== 'STEP4_ACTION' && turn.phase !== 'STEP5_MOVE') {
-      throw new Error(`Thẻ ${def.name} chỉ dùng trong lượt của bạn ở Bước 4 hoặc Bước 5!`);
-    }
-  } else if (def.timing === 'STEP2' && turn.phase !== 'STEP2_SPLIT') {
-    throw new Error(`Thẻ ${def.name} chỉ dùng ở Bước 2!`);
-  } else if (def.timing === 'STEP3' && turn.phase !== 'STEP3_CLOCK') {
-    throw new Error(`Thẻ ${def.name} chỉ dùng ở Bước 3!`);
-  }
+  const others = Object.values(state.players).filter(o => o.id !== playerId && !o.statusFlags?.truce);
 
   let msg = `🃏 ${p.zodiac} dùng ${def.name}: `;
   if (cardId === 'THAN_HANH') {
     turn.bonusMp += 3;
-    msg += '+3 MP lượt này!';
+    msg += '+3 bước trong lượt này!';
   } else if (cardId === 'GIO_MUA') {
     turn.flatCostOne = true;
-    turn.ignoreThuLock = true;
     turn.ignoreLava = true;
-    msg += 'bỏ qua mọi bất lợi địa hình/Mùa trong lượt này!';
-  } else if (cardId === 'HOI_SINH') {
-    const healed = healHp(state, graph, playerId, 1);
-    msg += `hồi +${healed}❤️ (hiện ${p.hp}❤️).`;
+    msg += 'mọi ô địa hình khó chỉ tốn 1 bước và lướt qua Ô Lửa!';
   } else if (cardId === 'CAM_BAY') {
-    if (!placeTrap(state, p.hexId, 'CAM_BAY', playerId)) {
-      throw new Error('Cầu Dài là tuyến an toàn, không thể đặt Cạm Bẫy Gai tại đây!');
+    if (!placeTrap(state, p.hexId, playerId)) {
+      throw new Error('Cầu Dài là tuyến an toàn, không thể đặt Cạm Bẫy tại đây!');
     }
-    msg += 'đặt Cạm Bẫy Gai tại ô đang đứng!';
+    msg += 'đặt token Cạm Bẫy tại ô đang đứng!';
   } else if (cardId === 'DICH_CHUYEN') {
     const valid = others.filter(o => getHexDistance(graph, p.hexId, o.hexId) <= 3);
     const target = valid.find(o => o.id === targetId) || valid[0];
-    if (!target) throw new Error('Không có ai trong phạm vi 3 ô để hoán đổi!');
-    if (!applySkillSwap(state, graph, p, target, 'Dịch Chuyển Ngắn')) {
+    if (!target) throw new Error('Không có đối thủ hợp lệ (không Miễn Chiến) trong tầm 3 ô để hoán đổi!');
+    if (!applySkillSwap(state, graph, p, target, 'Hoán Đổi Ngắn')) {
       throw new Error('Không thể hoán đổi vị trí với mục tiêu này.');
     }
     msg += `hoán đổi vị trí với ${target.zodiac}!`;
-  } else if (cardId === 'KHOA_CHIEU') {
-    const target = others.find(o => o.id === targetId) || others[0];
-    if (!target) throw new Error('Không có mục tiêu hợp lệ!');
-    target.cooldownTD += 1;
-    msg += `khóa hồi chiêu Thiên/Địa của ${target.zodiac} thêm 1 vòng!`;
-  } else if (cardId === 'DOAT_BAO') {
-    const mySeason = graph.nodes[p.hexId].season;
-    const valid = others.filter(o => graph.nodes[o.hexId].season === mySeason && o.handCount > 0);
-    const target = valid.find(o => o.id === targetId) || valid[0];
-    if (!target) throw new Error('Không có đối thủ nào cùng Mùa đang cầm thẻ!');
-    const stolen = await stealRandomCard(roomCode, state, playerId, target.id);
-    msg += `cướp [${stolen}] từ ${target.zodiac}!`;
   } else {
-    throw new Error('Thẻ này dùng ở thời điểm khác (tung xúc xắc, quay kim hoặc giao chiến).');
+    throw new Error('Thẻ này dùng ở thời điểm khác (tung xúc xắc, bẻ kim hoặc giao chiến).');
   }
 
   hand.splice(cardIndex, 1);
@@ -898,338 +776,235 @@ export async function discardCardFromHand(roomCode, rawState, playerId, cardInde
   state.supportDiscard.push(removed);
   state.players[playerId].handCount = hand.length;
   await savePrivateData(roomCode, playerId, { ...priv, hand });
-  addLog(state, `🗑️ ${state.players[playerId].zodiac} bỏ lá ${SUPPORT_CARD_DEFS[removed]?.name}.`);
+  addLog(state, `🗑️ ${state.players[playerId].zodiac} bỏ bớt lá ${SUPPORT_CARD_DEFS[removed]?.name}.`);
   await savePublicState(roomCode, state);
 }
 
 // =====================================================================
-// 5. KỸ NĂNG ẨN & CỬA SỔ CALL OUT (8 GIÂY)
+// 4. BỘ TUYỆT MẬT — CƠ CHẾ BLUFF ("HÔ CHIÊU – BẮT XẠO")
 // =====================================================================
-export async function declareHiddenSkill(roomCode, rawState, graph, playerId) {
+export async function declareSecretBluff(roomCode, rawState, graph, playerId, claimedCardId, targetId = null) {
   const state = cloneState(rawState);
   const p = state.players[playerId];
-  if (!p) throw new Error('Không tìm thấy người chơi!');
-  if (p.hiddenUses >= 2) throw new Error('Đã hết 2 lần dùng Kỹ năng Ẩn trong ván!');
-  if (p.cooldownHidden > 0) throw new Error('Kỹ năng Ẩn đang hồi chiêu!');
-  if (state.callout) throw new Error('Đang có cửa sổ Call Out khác đang diễn ra!');
+  if (!p || !p.hasSecret) throw new Error('Bạn không còn lá Tuyệt Mật úp trước mặt!');
+  if (state.bluff) throw new Error('Đang có một pha Hô Chiêu Tuyệt Mật đang chờ phán quyết!');
 
-  const priv = await getPrivateData(roomCode, playerId);
-  const variant = priv.hiddenChoice || 'A';
-
-  // Nếu thẻ còn úp và có đối thủ là người thật còn ≥ 2 HP -> mở cửa sổ Call Out (KHÔNG ghi secretVariant lên public!)
-  const humanOpponents = Object.values(state.players).filter(o => o.id !== playerId && !o.isBot && o.hp >= 2);
-  if (!p.hiddenRevealed && humanOpponents.length > 0) {
-    state.callout = {
-      ownerId: playerId,
-      status: 'OPEN',
-      callerId: null,
-      guess: null,
-      expiresAt: Date.now() + 8000
-    };
-    addLog(state, `👁️ ${p.zodiac} tuyên bố KÍCH HOẠT KỸ NĂNG ẨN! Cả bàn có thể hô Call Out (A hoặc B)!`);
-    await savePublicState(roomCode, state);
-    return;
-  }
-
-  // Lần dùng thứ 2 (đã lật ngửa) hoặc không có người đủ điều kiện Call Out -> kích hoạt luôn
-  await executeHiddenSkillEffect(roomCode, state, graph, playerId, variant);
-  await savePublicState(roomCode, state);
-}
-
-export async function submitCallOut(roomCode, rawState, graph, callerId, guessVariant) {
-  const state = cloneState(rawState);
-  if (!state.callout || state.callout.status !== 'OPEN') return;
-  const caller = state.players[callerId];
-  if (!caller || caller.hp < 2 || callerId === state.callout.ownerId) return;
-
-  const ownerId = state.callout.ownerId;
-  const owner = state.players[ownerId];
-  const ownerPriv = await getPrivateData(roomCode, ownerId);
-  const secretVariant = ownerPriv.hiddenChoice || 'A';
-
-  // Kiểm tra chủ nhân có Sương Mù Che Mắt không
-  const ownerHand = toArray(ownerPriv.hand);
-  const fogIdx = ownerHand.indexOf('SUONG_MU');
-  if (fogIdx !== -1) {
-    ownerHand.splice(fogIdx, 1);
-    state.supportDiscard.push('SUONG_MU');
-    owner.handCount = ownerHand.length;
-    await savePrivateData(roomCode, ownerId, { ...ownerPriv, hand: ownerHand });
-    addLog(state, `🌫️ ${owner.zodiac} tự động phản kích bằng Sương Mù Che Mắt! Hủy Call Out của ${caller.zodiac}, thẻ Ẩn không bị lộ!`);
-    state.callout = null;
-    await executeHiddenSkillEffect(roomCode, state, graph, ownerId, secretVariant, true);
-    await savePublicState(roomCode, state);
-    return;
-  }
-
-  const correct = (guessVariant === secretVariant);
-  owner.hiddenRevealed = true;
-  owner.revealedVariant = secretVariant;
-  owner.hiddenUses += 1;
-  owner.cooldownHidden = 1;
-
-  if (correct) {
-    addLog(state, `🎯 CALL OUT THÀNH CÔNG! ${caller.zodiac} đoán đúng Biến thể ${guessVariant} của ${owner.zodiac}! Kỹ năng bị vô hiệu hóa!`);
-    await applyDamage(roomCode, state, graph, ownerId, 'Bị Call Out trúng');
-    if (caller.statusFlags.dauSafeCallout) {
-      await stealRandomCard(roomCode, state, callerId, ownerId);
-      applySkillRelocation(state, graph, caller, computeAdvanceHex(graph, caller.hexId, 1), 'Phá Án');
-    }
-    state.callout = null;
-  } else {
-    addLog(state, `❌ CALL OUT SAI! ${owner.zodiac} thực chất cầm Biến thể ${secretVariant}!`);
-    if (caller.statusFlags.dauSafeCallout) {
-      addLog(state, `🐓 ${caller.zodiac} được Phá Án bảo vệ, không mất Mệnh Bài!`);
-      delete caller.statusFlags.dauSafeCallout;
-    } else {
-      await applyDamage(roomCode, state, graph, callerId, 'Đoán sai Call Out');
-    }
-    state.callout = null;
-    await executeHiddenSkillEffect(roomCode, state, graph, ownerId, secretVariant, false, true);
-  }
-  await savePublicState(roomCode, state);
-}
-
-export async function resolveCallOutNoCaller(roomCode, rawState, graph, requesterId = null) {
-  const state = cloneState(rawState);
-  if (!state.callout) return;
-  if (requesterId && requesterId === state.callout.ownerId && Date.now() < (state.callout.expiresAt || 0)) {
-    throw new Error('Hãy chờ hết thời gian Call Out để đối thủ kịp phản ứng!');
-  }
-  const ownerId = state.callout.ownerId;
-  const ownerPriv = await getPrivateData(roomCode, ownerId);
-  const secretVariant = ownerPriv.hiddenChoice || 'A';
-  state.callout = null;
-  await executeHiddenSkillEffect(roomCode, state, graph, ownerId, secretVariant);
-  await savePublicState(roomCode, state);
-}
-
-async function executeHiddenSkillEffect(roomCode, state, graph, playerId, variant, keepHidden = false, alreadyCounted = false) {
-  const p = state.players[playerId];
-  const z = p.zodiac;
-  const info = variant === 'A' ? ZODIAC_DATA[z].hiddenA : ZODIAC_DATA[z].hiddenB;
-
-  if (!alreadyCounted) {
-    p.hiddenUses += 1;
-    p.cooldownHidden = 1;
-    if (!keepHidden) {
-      p.hiddenRevealed = true;
-      p.revealedVariant = variant;
-    }
-  }
-
-  addLog(state, `🔥 KỸ NĂNG ẨN [${z} – ${variant}: ${info.name}] kích hoạt!`);
-  const others = Object.values(state.players).filter(o => o.id !== playerId);
-  const { leaders } = getRankings(state, graph);
-  const nearest = [...others].sort((a, b) => getHexDistance(graph, p.hexId, a.hexId) - getHexDistance(graph, p.hexId, b.hexId))[0];
+  const def = SECRET_CARD_DEFS[claimedCardId];
+  if (!def) throw new Error('Lá Tuyệt Mật tuyên bố không hợp lệ!');
 
   const inActive1v1 = state.combat?.type === '1V1'
     && (state.combat.attackerId === playerId || state.combat.defenderId === playerId);
-  const isAtkIn1v1 = inActive1v1 && state.combat.attackerId === playerId;
-  const oppIdIn1v1 = inActive1v1 ? (isAtkIn1v1 ? state.combat.defenderId : state.combat.attackerId) : null;
-  const oppIn1v1 = oppIdIn1v1 ? state.players[oppIdIn1v1] : null;
+  const inMyMove = state.turn?.playerId === playerId && state.turn?.phase === 'STEP3_MOVE';
 
-  const addCombatBonus = (val) => {
-    if (!val) return;
-    if (inActive1v1) {
-      if (isAtkIn1v1) state.combat.atkBonus += val;
-      else state.combat.defBonus += val;
-    } else {
-      p.statusFlags.combatBonusOnce = (p.statusFlags.combatBonusOnce || 0) + val;
-    }
-  };
+  const context = inActive1v1 ? 'COMBAT' : (inMyMove ? 'MOVE' : null);
+  if (!context || !def.contexts.includes(context)) {
+    throw new Error(`Lá [${def.name}] không thể hô trong tình huống này!`);
+  }
+  if (inActive1v1) {
+    if (playerId === state.combat.attackerId && state.combat.atkUsedSecret) throw new Error('Bạn đã dùng Tuyệt Mật trong trận này rồi!');
+    if (playerId === state.combat.defenderId && state.combat.defUsedSecret) throw new Error('Bạn đã dùng Tuyệt Mật trong trận này rồi!');
+  }
 
-  if (z === 'Tý') {
-    if (variant === 'A') {
-      addCombatBonus(4);
-      applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 2), 'Ám Sát');
-    } else {
-      applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 3), 'Ké Bóng');
-    }
-  } else if (z === 'Sửu') {
-    if (variant === 'A') {
-      const missingHp = Math.max(0, 3 - p.hp);
-      const bonus = Math.min(4, missingHp * 2);
-      p.statusFlags.suuImmunePush = true;
-      addCombatBonus(bonus);
-      addLog(state, `🐂 Bất Khuất: Sửu nhận +${bonus} điểm giao chiến và miễn đẩy lùi!`);
-    } else {
-      p.statusFlags.suuCounter = true;
-    }
-  } else if (z === 'Dần') {
-    if (variant === 'A') {
-      if (inActive1v1) {
-        const hasThirdParty = others.some(o => o.id !== oppIdIn1v1 && getHexDistance(graph, p.hexId, o.hexId) <= 2);
-        if (!hasThirdParty) {
-          addCombatBonus(5);
-          addLog(state, `🐯 Độc Tôn Giao Chiến: Dần nhận +5 điểm chiến đấu!`);
-        } else {
-          addLog(state, `🐯 Độc Tôn Giao Chiến mất hiệu lực vì có người thứ 3 trong phạm vi 2 ô!`);
-        }
+  // Khóa lựa chọn 1/2 lá đầu ván ngay khi lần đầu tung Tuyệt Mật
+  const ownerPriv = await getPrivateData(roomCode, playerId);
+  if (!ownerPriv.secretCard) throw new Error('Không tìm thấy lá Tuyệt Mật của bạn!');
+  if (!ownerPriv.secretLocked) {
+    await savePrivateData(roomCode, playerId, { ...ownerPriv, secretLocked: true });
+  }
+
+  if (inActive1v1) {
+    if (playerId === state.combat.attackerId) state.combat.atkUsedSecret = true;
+    else state.combat.defUsedSecret = true;
+  }
+
+  addLog(state, `🎭 ${p.zodiac} đẩy lá Tuyệt Mật úp ra bàn và HÔ TO: "${def.emoji} Ta kích hoạt [${def.name}]!"`);
+
+  const humanOpponents = Object.values(state.players).filter(o => o.id !== playerId && !o.isBot);
+  if (humanOpponents.length > 0) {
+    // KHÔNG lưu lá thật lên public state để chống lộ dữ liệu!
+    state.bluff = {
+      ownerId: playerId,
+      claimedCardId,
+      targetId,
+      context,
+      passedBy: [],
+      expiresAt: Date.now() + 9000
+    };
+    await savePublicState(roomCode, state);
+    return state;
+  }
+
+  // Trường hợp chơi 1 người với toàn Bot: Bot đối thủ trực tiếp cân nhắc Bắt Xạo hay Tin!
+  const bots = Object.values(state.players).filter(o => o.id !== playerId && o.isBot);
+  const primaryBot = inActive1v1
+    ? state.players[playerId === state.combat.attackerId ? state.combat.defenderId : state.combat.attackerId]
+    : bots[0];
+
+  const challengeChance = primaryBot ? (primaryBot.hp >= 3 ? 0.42 : (primaryBot.hp === 2 ? 0.30 : 0.15)) : 0;
+  if (primaryBot && Math.random() < challengeChance) {
+    addLog(state, `🚨 ${primaryBot.zodiac} (Bot) đập bàn hô lớn: "XẠO! Lật bài lên xem!"`);
+    await resolveBluffInternal(roomCode, state, graph, playerId, claimedCardId, targetId, context, true, primaryBot.id);
+  } else {
+    if (primaryBot) addLog(state, `👌 ${primaryBot.zodiac} (Bot) dè chừng không dám bắt xạo — cho qua!`);
+    await resolveBluffInternal(roomCode, state, graph, playerId, claimedCardId, targetId, context, false, null);
+  }
+  await savePublicState(roomCode, state);
+  return state;
+}
+
+export async function challengeBluff(roomCode, rawState, graph, challengerId) {
+  const state = cloneState(rawState);
+  if (!state.bluff) return;
+  const b = state.bluff;
+  if (challengerId === b.ownerId || !state.players[challengerId]) return;
+
+  state.bluff = null;
+  addLog(state, `🚨 ${state.players[challengerId].zodiac} hô to: "XẠO! Lật ngửa lá Tuyệt Mật ra!"`);
+  await resolveBluffInternal(roomCode, state, graph, b.ownerId, b.claimedCardId, b.targetId, b.context, true, challengerId);
+  await savePublicState(roomCode, state);
+}
+
+export async function passBluff(roomCode, rawState, graph, requesterId = null, forceExpire = false) {
+  const state = cloneState(rawState);
+  if (!state.bluff) return;
+  const b = state.bluff;
+
+  if (!forceExpire && requesterId === b.ownerId && Date.now() < (b.expiresAt || 0)) {
+    throw new Error('Hãy chờ đối thủ quyết định Tin hay Bắt Xạo!');
+  }
+
+  if (requesterId && requesterId !== b.ownerId && !b.passedBy.includes(requesterId)) {
+    b.passedBy.push(requesterId);
+  }
+
+  const in1v1 = b.context === 'COMBAT' && state.combat?.type === '1V1';
+  const directOppId = in1v1
+    ? (b.ownerId === state.combat.attackerId ? state.combat.defenderId : state.combat.attackerId)
+    : null;
+  const directOpp = directOppId ? state.players[directOppId] : null;
+  const humanOpponents = Object.values(state.players).filter(o => o.id !== b.ownerId && !o.isBot);
+
+  const allHumansPassed = humanOpponents.every(o => b.passedBy.includes(o.id));
+  const directHumanPassed = directOpp && !directOpp.isBot && b.passedBy.includes(directOpp.id);
+  const expired = forceExpire || Date.now() >= (b.expiresAt || 0);
+
+  if (allHumansPassed || directHumanPassed || expired) {
+    state.bluff = null;
+    await resolveBluffInternal(roomCode, state, graph, b.ownerId, b.claimedCardId, b.targetId, b.context, false, null);
+  }
+
+  await savePublicState(roomCode, state);
+}
+
+async function resolveBluffInternal(roomCode, state, graph, ownerId, claimedCardId, targetId, context, challenged, challengerId) {
+  const owner = state.players[ownerId];
+  if (!owner) return;
+  const ownerPriv = await getPrivateData(roomCode, ownerId);
+  const realCardId = ownerPriv.secretCard;
+  const claimedDef = SECRET_CARD_DEFS[claimedCardId];
+  const realDef = SECRET_CARD_DEFS[realCardId];
+
+  if (!challenged) {
+    // Không ai bắt xạo -> bỏ úp lá bài vào hộp, không lộ thật/giả, kích hoạt chiêu vừa hô!
+    owner.hasSecret = false;
+    await savePrivateData(roomCode, ownerId, { ...ownerPriv, secretCard: null, secretOptions: [], secretLocked: true });
+    addLog(state, `🎭 Không ai bắt xạo! ${owner.zodiac} thi triển [${claimedDef.name}] và cất lá bài úp vào hộp!`);
+    await applySecretCardEffect(roomCode, state, graph, ownerId, claimedCardId, targetId, context);
+    return;
+  }
+
+  const challenger = state.players[challengerId];
+  const isTruth = (realCardId === claimedCardId);
+
+  if (!isTruth) {
+    // BỊ BẮT XẠO TRÚNG!
+    owner.hasSecret = false;
+    await savePrivateData(roomCode, ownerId, { ...ownerPriv, secretCard: null, secretOptions: [], secretLocked: true });
+    addLog(state, `🎯 BẮT XẠO THÀNH CÔNG! ${owner.zodiac} cầm [${realDef?.name || 'Khác'}] nhưng dám hô [${claimedDef.name}]! Chiêu bị hủy & ${owner.zodiac} mất 1❤️!`);
+    await applyDamage(roomCode, state, graph, ownerId, `Bị ${challenger?.zodiac || 'đối thủ'} bắt xạo`, false);
+    return;
+  }
+
+  // NÓI THẬT! Kẻ bắt xạo mất 1❤️, chiêu vẫn nổ, chủ nhân rút bù 1 lá Tuyệt Mật mới úp kín!
+  addLog(state, `🔥 NÓI THẬT! ${owner.zodiac} lật ngửa đúng lá [${claimedDef.name}]! ${challenger?.zodiac} bắt xạo sai nên mất 1❤️!`);
+  if (challengerId) {
+    await applyDamage(roomCode, state, graph, challengerId, `Bắt xạo sai ${owner.zodiac}`, false);
+  }
+  const newSecret = drawOneSecretFromDeck(state);
+  owner.hasSecret = true;
+  await savePrivateData(roomCode, ownerId, {
+    ...ownerPriv,
+    secretCard: newSecret,
+    secretOptions: [newSecret],
+    secretLocked: true
+  });
+  addLog(state, `🂠 ${owner.zodiac} rút bù 1 lá Tuyệt Mật mới đặt úp trước mặt!`);
+  await applySecretCardEffect(roomCode, state, graph, ownerId, claimedCardId, targetId, context);
+}
+
+async function applySecretCardEffect(roomCode, state, graph, ownerId, cardId, targetId, context) {
+  const owner = state.players[ownerId];
+  if (!owner || state.status === 'finished') return;
+
+  const in1v1 = context === 'COMBAT' && state.combat?.type === '1V1'
+    && (state.combat.attackerId === ownerId || state.combat.defenderId === ownerId);
+  const isAtk = in1v1 && state.combat.attackerId === ownerId;
+
+  if (cardId === 'AM_CHIEU') {
+    if (in1v1) {
+      if (isAtk) {
+        state.combat.atkBonus += 4;
+        state.combat.atkStealOnWin = true;
       } else {
-        p.statusFlags.danSoloCheck = true;
+        state.combat.defBonus += 4;
+        state.combat.defStealOnWin = true;
       }
-    } else if (state.turn?.playerId === playerId) {
-      const anyoneNear = others.some(o => getHexDistance(graph, p.hexId, o.hexId) <= 2);
-      if (!anyoneNear) {
-        state.turn.bonusMp += 4;
-        addLog(state, `🐯 Lãnh Chúa Đơn Độc: Dần nhận +4 MP!`);
-      } else {
-        addLog(state, `🐯 Lãnh Chúa Đơn Độc không kích hoạt vì có đối thủ trong phạm vi 2 ô!`);
-      }
+      addLog(state, `⚔️ Ám Chiêu: ${owner.zodiac} nhận +4 điểm chiến đấu (thắng sẽ cướp 1 thẻ)!`);
     }
-  } else if (z === 'Mão') {
-    if (variant === 'A') {
-      if (inActive1v1 && state.combat.season !== 'HA' && oppIn1v1) {
-        oppIn1v1.hexId = computePushBackHex(graph, oppIn1v1.hexId, 2, false);
-        addLog(state, `🐇 Thế Thân kích hoạt! Hủy Giao chiến và đẩy ${oppIn1v1.zodiac} lùi 2 ô!`);
-        state.combat = null;
-        await finishTurnInternal(roomCode, state, graph);
-      } else {
-        p.statusFlags.maoCancelCombat = true;
-      }
-    } else if (nearest) {
-      const target = others.find(o => {
-        const d = getHexDistance(graph, p.hexId, o.hexId);
-        return d >= 2 && d <= 4;
-      }) || nearest;
-      applySkillSwap(state, graph, p, target, 'Huyễn Ảnh');
+  } else if (cardId === 'PHAN_DON') {
+    if (in1v1) {
+      if (isAtk) state.combat.atkPhanDon = true;
+      else state.combat.defPhanDon = true;
+      addLog(state, `🛡️ Phản Đòn: Nếu ${owner.zodiac} thua trận này sẽ không mất ❤️ và hất ngược kẻ thắng lùi 2 ô!`);
     }
-  } else if (z === 'Thìn') {
-    const mySeason = graph.nodes[p.hexId].season;
-    if (variant === 'A') {
-      for (const o of others) {
-        if (graph.nodes[o.hexId].season === mySeason) {
-          o.hexId = computePushBackHex(graph, o.hexId, 2, false);
-          if (o.hp > 1) await applyDamage(roomCode, state, graph, o.id, 'Thiên Phạt của Thìn');
-        }
-      }
+  } else if (cardId === 'KIM_THIEN') {
+    if (in1v1) {
+      state.combat = null;
+      applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 2), 'Kim Thiền');
+      addLog(state, `🐇 Kim Thiền! ${owner.zodiac} thoát khỏi Giao chiến và nhảy vọt +2 ô!`);
+      if (state.status !== 'finished') await finishTurnInternal(roomCode, state, graph);
     } else {
-      for (const o of others) {
-        if (graph.nodes[o.hexId].season === mySeason) {
-          o.hexId = computePushBackHex(graph, o.hexId, 2, false);
-        }
-      }
-      state.direction *= -1;
+      applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 2), 'Kim Thiền');
+      addLog(state, `🐇 Kim Thiền! ${owner.zodiac} phóng vọt +2 ô!`);
     }
-  } else if (z === 'Tỵ') {
-    if (variant === 'A') {
-      if (inActive1v1 && oppIn1v1) {
-        await applyDamage(roomCode, state, graph, playerId, 'Độc Tâm (Tỵ nhường)');
-        addLog(state, `🐍 Độc Tâm kích hoạt! ${p.zodiac} không bị đẩy lùi; ${oppIn1v1.zodiac} mất 1❤️ và bị -3 MP lượt sau!`);
-        await applyDamage(roomCode, state, graph, oppIdIn1v1, 'Độc Tâm của Tỵ');
-        oppIn1v1.statusFlags.poisoned = true;
-        state.combat = null;
-        await finishTurnInternal(roomCode, state, graph);
+  } else if (cardId === 'HOAN_ANH') {
+    const candidates = Object.values(state.players)
+      .filter(o => o.id !== ownerId && o.hexId && !o.statusFlags?.truce && getHexDistance(graph, owner.hexId, o.hexId) <= 4)
+      .sort((a, b) => (graph.nodes[a.hexId]?.distToFinish ?? 999) - (graph.nodes[b.hexId]?.distToFinish ?? 999));
+    const chosen = candidates.find(o => o.id === targetId) || candidates[0];
+
+    if (in1v1) {
+      state.combat = null;
+      if (chosen && applySkillSwap(state, graph, owner, chosen, 'Hoán Ảnh')) {
+        addLog(state, `🌀 Hoán Ảnh! ${owner.zodiac} hủy Giao chiến và đổi chỗ với ${chosen.zodiac}!`);
       } else {
-        p.statusFlags.tyYieldPoison = true;
+        applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 2), 'Hoán Ảnh');
+        addLog(state, `🌀 Hoán Ảnh! ${owner.zodiac} hủy Giao chiến và tiến +2 ô!`);
       }
+      if (state.status !== 'finished') await finishTurnInternal(roomCode, state, graph);
     } else {
-      if (inActive1v1 && oppIn1v1) {
-        if (isAtkIn1v1) state.combat.defBanCards = true;
-        else state.combat.atkBanCards = true;
-        oppIn1v1.statusFlags.poisoned = true;
-        addLog(state, `🐍 Răng Nanh Ngầm! ${oppIn1v1.zodiac} bị cấm dùng Thẻ Hỗ Trợ trận này và -3 MP lượt sau!`);
+      if (chosen && applySkillSwap(state, graph, owner, chosen, 'Hoán Ảnh')) {
+        addLog(state, `🌀 Hoán Ảnh! ${owner.zodiac} đổi chỗ với ${chosen.zodiac}!`);
       } else {
-        p.statusFlags.tyFangCombat = true;
-      }
-    }
-  } else if (z === 'Ngọ') {
-    if (variant === 'A') {
-      if (state.turn?.playerId === playerId) state.turn.ignoreThuLock = true;
-      if (nearest) nearest.hexId = computePushBackHex(graph, nearest.hexId, 2, false);
-    } else if (p.hp >= 2 && state.turn?.playerId === playerId) {
-      p.hp -= 1;
-      state.turn.doubleMp = true;
-    }
-  } else if (z === 'Mùi') {
-    if (variant === 'A') {
-      for (const lid of leaders) {
-        if (lid !== playerId) await applyDamage(roomCode, state, graph, lid, 'Đồng Minh Kẻ Yếu của Mùi');
-      }
-    } else {
-      applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 2), 'Cộng Hưởng Bầy Đàn');
-      if (nearest) applySkillRelocation(state, graph, nearest, computeAdvanceHex(graph, nearest.hexId, 2), 'Cộng Hưởng Bầy Đàn');
-    }
-  } else if (z === 'Thân') {
-    if (variant === 'A') {
-      addCombatBonus(3);
-      const stealTarget = oppIn1v1 || nearest;
-      if (stealTarget) await stealRandomCard(roomCode, state, playerId, stealTarget.id);
-    } else {
-      p.statusFlags.thanStealOnWin = true;
-      if (inActive1v1) {
-        const oppBonus = isAtkIn1v1 ? state.combat.defBonus : state.combat.atkBonus;
-        addCombatBonus(oppBonus + 2);
-        addLog(state, `🐒 Bắt Chước Tuyệt Đối: Thân sao chép +${oppBonus} và nhận thêm +2 điểm!`);
-      } else {
-        p.statusFlags.thanCopyBonus = true;
-      }
-    }
-  } else if (z === 'Dậu') {
-    if (variant === 'A') {
-      p.statusFlags.dauSafeCallout = true;
-      applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 1), 'Phá Án');
-    } else {
-      await drawSupportCards(roomCode, state, playerId, 1);
-      const hiddenTarget = others.find(o => !o.hiddenRevealed);
-      if (hiddenTarget) {
-        const hp = await getPrivateData(roomCode, hiddenTarget.id);
-        const dauPriv = await getPrivateData(roomCode, playerId);
-        const peekedSecrets = toArray(dauPriv.peekedSecrets).filter(s => s.targetId !== hiddenTarget.id);
-        peekedSecrets.push({
-          targetId: hiddenTarget.id,
-          targetZodiac: hiddenTarget.zodiac,
-          targetName: hiddenTarget.name,
-          hiddenChoice: hp.hiddenChoice || 'A'
-        });
-        await savePrivateData(roomCode, playerId, { ...dauPriv, peekedSecrets });
-        addLog(state, `☀️ Ánh Sáng Sự Thật: ${p.zodiac} đã soi kín Biến thể Ẩn của ${hiddenTarget.zodiac}!`);
-      }
-    }
-  } else if (z === 'Tuất') {
-    if (variant === 'A') {
-      for (const o of others) {
-        if (getHexDistance(graph, p.hexId, o.hexId) <= 1) {
-          await applyDamage(roomCode, state, graph, o.id, 'Phục Kích Biên Giới của Tuất');
-          o.hexId = computePushBackHex(graph, o.hexId, 1, false);
-        }
-      }
-    } else {
-      for (const o of others) {
-        if (getHexDistance(graph, p.hexId, o.hexId) <= 2) {
-          o.hexId = computePushBackHex(graph, o.hexId, 2, false);
-        }
-      }
-    }
-  } else if (z === 'Hợi') {
-    if (variant === 'A') {
-      healHp(state, graph, playerId, 1);
-      if (inActive1v1 && state.combat.season !== 'HA' && oppIn1v1) {
-        oppIn1v1.hexId = computePushBackHex(graph, oppIn1v1.hexId, 1, false);
-        addLog(state, `🐷 Giấc Ngủ Vàng hủy Giao chiến và đẩy ${oppIn1v1.zodiac} lùi 1 ô!`);
-        state.combat = null;
-        await finishTurnInternal(roomCode, state, graph);
-      } else {
-        p.statusFlags.hoiSleepShield = true;
-      }
-    } else {
-      if (inActive1v1 && state.combat.season !== 'HA' && oppIn1v1) {
-        const stolen = await stealRandomCard(roomCode, state, playerId, oppIdIn1v1);
-        applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 1), 'Mộng Du');
-        addLog(state, `🐷 Mộng Du hủy Giao chiến${stolen ? `, cướp [${stolen}] từ ${oppIn1v1.zodiac}` : ''} và tiến +1 ô!`);
-        state.combat = null;
-        await finishTurnInternal(roomCode, state, graph);
-      } else {
-        p.statusFlags.hoiSleepSteal = true;
-        applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 1), 'Mộng Du');
+        applySkillRelocation(state, graph, owner, computeAdvanceHex(graph, owner.hexId, 2), 'Hoán Ảnh');
+        addLog(state, `🌀 Hoán Ảnh! Không có ai trong 4 ô → ${owner.zodiac} tự tiến +2 ô!`);
       }
     }
   }
 }
 
 // =====================================================================
-// 6. BƯỚC 5 – TÍNH MP CHÍNH XÁC, DI CHUYỂN & HIỆU ỨNG ĐỊA HÌNH / BẪY
+// 5. DI CHUYỂN TRÊN BẢN ĐỒ, ĐỊA HÌNH 4 MÙA & QUYẾT ĐỊNH KHIÊU CHIẾN
 // =====================================================================
 export function calculateCurrentMp(state, graph) {
   if (!state || !state.turn) return 0;
@@ -1237,189 +1012,85 @@ export function calculateCurrentMp(state, graph) {
   if (!p) return 0;
   let mp = (state.turn.moveSum || 0) + (state.turn.bonusMp || 0);
 
-  // Mùa Đắc Địa (+1 MP)
-  const season = graph?.nodes?.[p.hexId]?.season;
+  const season = p.hexId ? resolveSeasonOfHex(graph, p.hexId) : null;
   if (season && SEASON_BONUS_ZODIACS[season]?.includes(p.zodiac)) {
     mp += 1;
   }
-  // Nọc Độc (-3 MP)
   if (p.statusFlags?.poisoned) {
-    mp = Math.max(1, mp - 3);
-  }
-  if (state.turn.doubleMp) {
-    mp *= 2;
+    mp -= 2;
   }
   return Math.max(1, mp);
 }
 
-export async function proceedToStep5(roomCode, rawState, graph) {
-  const state = cloneState(rawState);
-  if (!state.turn) {
-    throw new Error('Không tìm thấy lượt hiện tại trong dữ liệu phòng. Hãy tải lại phòng.');
-  }
-  if (state.turn.phase !== 'STEP4_ACTION') {
-    throw new Error(`Trạng thái lượt đã thay đổi (hiện tại: ${state.turn.phase}). Hãy chờ đồng bộ rồi thử lại.`);
-  }
-  if (state.turn.linhKhiPending) {
-    throw new Error('Hãy chọn một hiệu ứng Linh Khí Thời Gian trước khi sang Bước 5!');
-  }
-  if (state.pendingSkillChoice) {
-    throw new Error('Chờ quyết định Dùng luôn hay Giữ lại kỹ năng giờ con giáp!');
-  }
-
-  const p = state.players[state.turn.playerId];
-  if (!p) {
-    throw new Error('Không tìm thấy người chơi đang giữ lượt. Hãy tải lại phòng.');
-  }
-  if (!p.isBot && (p.handCount || 0) > 4) {
-    throw new Error('Bạn đang cầm quá 4 thẻ! Hãy bỏ bớt thẻ về tối đa 4 lá trước khi sang Bước 5.');
-  }
-  p.pendingSelf = toArray(p.pendingSelf);
-  p.claimedStations = toArray(p.claimedStations);
-  p.statusFlags = p.statusFlags || {};
-
-  // Áp dụng các kỹ năng [Tự thân] đang chờ của chủ nhân
-  if (p.pendingSelf.includes('Sửu_THIEN')) {
-    const { lastPlace, bestDist } = getRankings(state, graph);
-    const myDist = graph.nodes[p.hexId]?.distToFinish ?? 999;
-    const bonus = (lastPlace.includes(p.id) || myDist - bestDist >= 4) ? 3 : 1;
-    state.turn.bonusMp = (state.turn.bonusMp || 0) + bonus;
-    addLog(state, `🐂 Thiên Mệnh kích hoạt: Sửu nhận +${bonus} MP!`);
-  }
-  if (p.pendingSelf.includes('Ngọ_THIEN')) {
-    if (state.turn.isDiceTriple) {
-      state.turn.bonusMp = (state.turn.bonusMp || 0) + 5;
-      addLog(state, `🐎 Thiên Mã kích hoạt (bộ ba xúc xắc): Ngọ nhận +5 MP!`);
-    } else if (state.turn.isMovePair) {
-      state.turn.bonusMp = (state.turn.bonusMp || 0) + 3;
-      addLog(state, `🐎 Thiên Mã kích hoạt (có đôi xúc xắc): Ngọ nhận +3 MP!`);
-    }
-  }
-  if (p.pendingSelf.includes('Ngọ_DIA')) {
-    state.turn.flatCostOne = true;
-    state.turn.ignoreTraps = true;
-    state.turn.ignoreLava = true;
-    state.turn.ignoreThuLock = true;
-    addLog(state, `🐎 Nước Đại kích hoạt: Ngọ đi xuyên bẫy và mọi địa hình tốn 1 MP!`);
-  }
-  if (p.pendingSelf.includes('Tý_DIA')) {
-    addLog(state, `🐀 Tý có sẵn Đào Hang: ở Bước 5 có thể nhảy sau lưng đối thủ phía trước thay vì đi bộ!`);
-  }
-  if (p.pendingSelf.includes('Mão_DIA')) {
-    const nearCount = Object.values(state.players).filter(o => o.id !== p.id && getHexDistance(graph, p.hexId, o.hexId) <= 3).length;
-    if (nearCount > 0) {
-      state.turn.bonusMp = (state.turn.bonusMp || 0) + nearCount * 2;
-      addLog(state, `🐇 Nhảy Bật kích hoạt: Mão nhận +${nearCount * 2} MP!`);
-    }
-  }
-  if (p.pendingSelf.includes('Dần_DIA')) {
-    p.statusFlags.combatBonusOnce = (p.statusFlags.combatBonusOnce || 0) + 2;
-    addLog(state, `🐯 Vồ Mồi sẵn sàng: Dần nhận +2 điểm nếu giao chiến lượt này!`);
-  }
-  // Giữ lại Hợi_DIA, Mùi_DIA (kiểm tra cuối di chuyển) và Tý_DIA (lựa chọn thay di chuyển ở Bước 5)
-  p.pendingSelf = p.pendingSelf.filter(x => ['Hợi_DIA', 'Mùi_DIA', 'Tý_DIA'].includes(x));
-  state.turn.phase = 'STEP5_MOVE';
-  addLog(state, `➡️ ${p.zodiac} đã chuyển sang Bước 5 – Di chuyển (${calculateCurrentMp(state, graph)} MP).`);
-
-  await savePublicStatePatch(roomCode, {
-    turn: state.turn,
-    logs: state.logs,
-    [`players/${p.id}`]: p
-  });
-  return state;
-}
-
-async function runPostMoveCombatOrFinish(roomCode, state, graph, pid, finalHex) {
-  const p = state.players[pid];
-  const others = Object.values(state.players).filter(o => o.id !== pid);
-
-  // Kiểm tra Hỗn chiến (≥ 3 người cùng 1 ô)
-  const sameHexIds = Object.values(state.players).filter(x => x.hexId === finalHex).map(x => x.id);
-  if (sameHexIds.length >= 3) {
-    state.turn.phase = 'COMBAT_MELEE';
-    state.combat = {
-      type: 'MELEE',
-      participants: sameHexIds,
-      resolved: false
-    };
-    addLog(state, `⚔️ HỖN CHIẾN ${sameHexIds.length} NGƯỜI tại cùng một ô!`);
-    return;
-  }
-
-  // Kiểm tra Vùng Khiêu Chiến (1 ô mặc định, 2 ô Mùa Hạ)
-  const zone = getChallengeZone(graph, finalHex);
-  const targets = others.filter(o =>
-    !o?.statusFlags?.immuneUntilNextTurn && (o.hexId === finalHex || zone.has(o.hexId))
-  );
-
-  if (targets.length === 1) {
-    await startCombat1v1(roomCode, state, graph, pid, targets[0].id);
-    if (state.turn.phase === 'STEP5_END') {
-      await finishTurnInternal(roomCode, state, graph);
-    }
-  } else if (targets.length > 1) {
-    state.turn.phase = 'COMBAT_CHOOSE';
-    state.turn.combatTargets = targets.map(t => t.id);
-    addLog(state, `⚔️ ${p.zodiac} lọt vào Vùng Khiêu Chiến của ${targets.length} đối thủ — hãy chọn 1 mục tiêu giao chiến!`);
-  } else {
-    await finishTurnInternal(roomCode, state, graph);
-  }
-}
-
-async function finalizePostMoveEffects(roomCode, state, graph, pid, finalHex, movedSteps) {
-  const p = state.players[pid];
-  const others = Object.values(state.players).filter(o => o.id !== pid);
-
-  p.hexId = finalHex;
-  state.turn.movedHexesCount = movedSteps;
-  if (p.statusFlags) delete p.statusFlags.poisoned;
-  p.pendingSelf = p.pendingSelf.filter(x => x !== 'Tý_DIA');
-
-  if (p.pendingSelf.includes('Hợi_DIA')) {
-    p.pendingSelf = p.pendingSelf.filter(x => x !== 'Hợi_DIA');
-    if (movedSteps <= 2) {
-      const h = healHp(state, graph, pid, 1);
-      addLog(state, `🐷 An Nhàn kích hoạt (đi ${movedSteps} ô): Hợi hồi +${h}❤️!`);
-    }
-  }
-  if (p.pendingSelf.includes('Mùi_DIA')) {
-    p.pendingSelf = p.pendingSelf.filter(x => x !== 'Mùi_DIA');
-    const nearSomeone = others.some(o => getHexDistance(graph, finalHex, o.hexId) <= 1);
-    if (nearSomeone) {
-      await drawSupportCards(roomCode, state, pid, 1);
-      addLog(state, `🐐 Bầy Đàn kích hoạt: Mùi rút thêm 1 Thẻ Hỗ Trợ!`);
-    }
-  }
-
-  await runPostMoveCombatOrFinish(roomCode, state, graph, pid, finalHex);
-}
-
 async function checkLandingStationAndTrap(roomCode, state, pid, hexId, node) {
   const p = state.players[pid];
-  if ((node.terrain === 'station_sm' || node.terrain === 'station_big') && !p.claimedStations.includes(hexId)) {
-    const qty = node.terrain === 'station_big' ? 2 : 1;
+  if (!p || !node) return false;
+
+  if (['station_spring', 'station_sm', 'station_big'].includes(node.terrain) && !p.claimedStations.includes(hexId)) {
     p.claimedStations.push(hexId);
-    const cards = await drawSupportCards(roomCode, state, pid, qty);
-    addLog(state, `🎁 ${p.zodiac} qua Trạm Rút Thẻ nhận ${cards.length} lá!`);
+    if (node.terrain === 'station_spring') {
+      const healed = healHp(state, pid, 1);
+      const cards = await drawSupportCards(roomCode, state, pid, 1);
+      addLog(state, `🌸 ${p.zodiac} ghé Trạm Xuân: hồi +${healed}❤️ và nhận ${cards.length} Thẻ Hỗ Trợ!`);
+    } else {
+      const qty = node.terrain === 'station_big' ? 2 : 1;
+      const cards = await drawSupportCards(roomCode, state, pid, qty);
+      addLog(state, `🎁 ${p.zodiac} qua Trạm Tiếp Tế nhận ${cards.length} Thẻ Hỗ Trợ!`);
+    }
   }
 
   const trapIdx = state.traps.findIndex(t => t.hexId === hexId && t.ownerId !== pid);
   if (trapIdx !== -1 && !state.turn.ignoreTraps && node.terrain !== 'bridge_long') {
-    const [trap] = state.traps.splice(trapIdx, 1);
-    if (trap.type === 'DOC') {
-      p.statusFlags.poisoned = true;
-      addLog(state, `☠️ ${p.zodiac} dẫm phải Bẫy Độc! Lượt sau bị -3 MP.`);
-      return false;
-    }
-    addLog(state, `🪤 ${p.zodiac} dẫm phải ${trap.type === 'VUNG_CAM' ? 'Vùng Cấm' : 'Cạm Bẫy Gai'} và bị chặn đứng!`);
+    state.traps.splice(trapIdx, 1);
+    const dropped = await discardRandomCard(roomCode, state, pid);
+    addLog(state, `🪤 ${p.zodiac} dẫm phải Cạm Bẫy Gai! Bị chặn đứng${dropped ? ` và rơi mất lá [${dropped}]` : ''}!`);
     return true;
   }
   return false;
 }
 
+async function runPostMoveCombatOrFinish(roomCode, state, graph, pid, finalHex) {
+  const p = state.players[pid];
+  const node = graph.nodes[finalHex];
+  const others = Object.values(state.players).filter(o => o.id !== pid && o.hexId && !o.statusFlags?.truce);
+
+  const zone = getChallengeZone(graph, finalHex, 1);
+  const targets = others.filter(o => o.hexId === finalHex || zone.has(o.hexId));
+  const bridgeBlockers = (node?.terrain === 'bridge_short')
+    ? others.filter(o => o.hexId === finalHex).map(o => o.id)
+    : [];
+
+  if (targets.length > 0) {
+    state.turn.phase = 'COMBAT_DECIDE';
+    state.turn.combatTargets = targets.map(t => t.id);
+    state.turn.bridgeBlockers = bridgeBlockers;
+    if (bridgeBlockers.length > 0) {
+      const bNames = bridgeBlockers.map(id => state.players[id]?.zodiac).join(', ');
+      addLog(state, `🌉 ${bNames} đang đứng chắn Cầu Ngắn! ${p.zodiac} phải chọn Đánh cướp cầu hoặc Đưa 1 thẻ qua cầu!`);
+    } else {
+      const tNames = targets.map(t => t.zodiac).join(', ');
+      addLog(state, `⚔️ ${p.zodiac} áp sát ${tNames} — có thể tuyên bố Khiêu Chiến hoặc Đi qua hòa bình!`);
+    }
+    return;
+  }
+
+  await finishTurnInternal(roomCode, state, graph);
+}
+
+async function finalizePostMoveEffects(roomCode, state, graph, pid, finalHex, movedSteps) {
+  const p = state.players[pid];
+  p.hexId = finalHex;
+  state.turn.movedHexesCount = movedSteps;
+  if (p.statusFlags?.poisoned) {
+    delete p.statusFlags.poisoned;
+    addLog(state, `☠️ ${p.zodiac} đã gỡ bỏ token Độc sau lượt di chuyển.`);
+  }
+  await runPostMoveCombatOrFinish(roomCode, state, graph, pid, finalHex);
+}
+
 async function walkPathAndFinish(roomCode, state, graph, pid, startHexId, path, initialMovedSteps = 0, initialPrevHex = null) {
   const p = state.players[pid];
-  const others = Object.values(state.players).filter(o => o.id !== pid);
+  const others = Object.values(state.players).filter(o => o.id !== pid && o.hexId && !o.statusFlags?.truce);
 
   let finalHex = startHexId;
   let prevBeforeFinal = initialPrevHex || startHexId;
@@ -1433,20 +1104,19 @@ async function walkPathAndFinish(roomCode, state, graph, pid, startHexId, path, 
     movedSteps += 1;
     const node = graph.nodes[stepHex];
 
-    // 1. Trạm Rút Thẻ & 2. Token Bẫy
+    // 1. Trạm Tiếp Tế & Cạm Bẫy
     const stoppedByTrap = await checkLandingStationAndTrap(roomCode, state, pid, stepHex, node);
     if (stoppedByTrap) break;
 
-    // 3. Mùa Thu: đi ngang qua Vùng Khiêu Chiến 1 ô bị khóa chân giao chiến
-    if (node.season === 'THU' && !state.turn.ignoreThuLock) {
-      const blockedBy = others.find(o => !o?.statusFlags?.immuneUntilNextTurn && getHexDistance(graph, stepHex, o.hexId) <= 1);
-      if (blockedBy) {
-        addLog(state, `🍁 Mùa Thu Khóa Chân! ${p.zodiac} bị ${blockedBy.zodiac} chặn lại giao chiến!`);
+    // 2. Cầu Ngắn bị đối thủ đứng chắn trực tiếp -> dừng tại cầu để chọn Đánh cướp cầu hoặc Trả 1 thẻ qua cầu!
+    if (node.terrain === 'bridge_short') {
+      const blocker = others.find(o => o.hexId === stepHex);
+      if (blocker) {
         break;
       }
     }
 
-    // 4. Ô Lửa Mùa Hạ (bỏ 1 thẻ hoặc đẩy lùi 1 ô)
+    // 3. Ô Lửa Mùa Hạ (bỏ 1 thẻ hoặc lùi lại 1 bước để né lửa)
     if (node.terrain === 'lava' && !state.turn.ignoreLava) {
       const priv = await getPrivateData(roomCode, pid);
       const hand = toArray(priv.hand);
@@ -1454,48 +1124,55 @@ async function walkPathAndFinish(roomCode, state, graph, pid, startHexId, path, 
         finalHex = prevBeforeFinal;
         movedSteps = Math.max(0, movedSteps - 1);
         bouncedBack = true;
-        addLog(state, `🔥 ${p.zodiac} không có thẻ khi bước vào Ô Lửa nên bị hất lùi lại 1 ô!`);
+        addLog(state, `🔥 ${p.zodiac} không có thẻ khi gặp Ô Lửa nên phải lùi lại 1 bước né lửa!`);
         break;
       }
       if (p.isBot) {
-        const dropped = hand.pop();
-        state.supportDiscard.push(dropped);
-        p.handCount = hand.length;
-        await savePrivateData(roomCode, pid, { ...priv, hand });
-        addLog(state, `🔥 ${p.zodiac} bước vào Ô Lửa, bỏ 1 Thẻ Hỗ Trợ!`);
+        if (hand.length >= 2) {
+          const dropped = hand.pop();
+          state.supportDiscard.push(dropped);
+          p.handCount = hand.length;
+          await savePrivateData(roomCode, pid, { ...priv, hand });
+          addLog(state, `🔥 ${p.zodiac} bỏ 1 thẻ Hỗ Trợ để băng qua Ô Lửa!`);
+        } else {
+          finalHex = prevBeforeFinal;
+          movedSteps = Math.max(0, movedSteps - 1);
+          bouncedBack = true;
+          addLog(state, `🔥 ${p.zodiac} chọn lùi 1 bước né Ô Lửa để giữ thẻ!`);
+          break;
+        }
       } else {
         p.hexId = stepHex;
-        p.pendingSelf = p.pendingSelf.filter(x => x !== 'Tý_DIA');
-        state.turn.phase = 'STEP5_LAVA_CHOICE';
+        state.turn.phase = 'STEP3_LAVA_CHOICE';
         state.turn.pendingLava = {
           lavaHexId: stepHex,
           prevHexId: prevBeforeFinal,
           remainingPath: path.slice(idx + 1),
           movedSteps
         };
-        addLog(state, `🔥 ${p.zodiac} bước vào Ô Lửa — chọn bỏ 1 Thẻ Hỗ Trợ hoặc lùi lại 1 ô!`);
+        addLog(state, `🔥 ${p.zodiac} gặp Ô Lửa — chọn bỏ 1 Thẻ Hỗ Trợ đi tiếp hoặc lùi 1 bước né lửa!`);
         await savePublicState(roomCode, state);
         return;
       }
     }
 
-    // 5. Đích Thiên Đình
+    // 4. Đích Thiên Đình
     if (stepHex === graph.finishId) {
       p.hexId = stepHex;
       state.status = 'finished';
       state.winnerId = pid;
-      addLog(state, `🏆 CHIẾN THẮNG! ${p.zodiac} (${p.name}) là người đầu tiên chạm tới Thiên Đình!`);
+      addLog(state, `🏆 CHIẾN THẮNG! ${p.zodiac} (${p.name}) là người đầu tiên đặt chân lên Thiên Đình!`);
       await savePublicState(roomCode, state);
       return;
     }
   }
 
-  // 6. Băng Trơn (Mùa Đông): trượt thêm 1 ô theo đúng hướng bước vào
+  // 5. Băng Trơn Mùa Đông (+1 trượt thẳng cùng hướng)
   if (!bouncedBack && graph.nodes[finalHex]?.terrain === 'ice') {
     const slid = computeIceSlide(graph, prevBeforeFinal, finalHex);
     if (slid !== finalHex) {
       finalHex = slid;
-      addLog(state, `❄️ Băng Trơn! ${p.zodiac} trượt thẳng thêm 1 ô!`);
+      addLog(state, `❄️ Băng Trơn! ${p.zodiac} trượt thẳng thêm +1 ô!`);
       await checkLandingStationAndTrap(roomCode, state, pid, finalHex, graph.nodes[finalHex]);
       if (finalHex === graph.finishId) {
         p.hexId = finalHex;
@@ -1512,61 +1189,21 @@ async function walkPathAndFinish(roomCode, state, graph, pid, startHexId, path, 
   await savePublicState(roomCode, state);
 }
 
-export async function useTyBurrowMove(roomCode, rawState, graph, playerId) {
-  const state = cloneState(rawState);
-  if (!state.turn || state.turn.phase !== 'STEP5_MOVE') return;
-  if (state.turn.playerId !== playerId) throw new Error('Không phải lượt của bạn!');
-  const p = state.players[playerId];
-  if (!p || !toArray(p.pendingSelf).includes('Tý_DIA')) {
-    throw new Error('Bạn không có hiệu ứng Đào Hang đang chờ!');
-  }
-  if (!p.isBot && (p.handCount || 0) > 4) {
-    throw new Error('Bạn đang cầm quá 4 thẻ! Hãy bỏ bớt thẻ về tối đa 4 lá trước khi tiếp tục.');
-  }
-
-  const myDist = graph.nodes[p.hexId]?.distToFinish ?? 999;
-  const ahead = Object.values(state.players)
-    .filter(o => o.id !== playerId && o.hexId && (graph.nodes[o.hexId]?.distToFinish ?? 999) < myDist)
-    .sort((a, b) => getHexDistance(graph, p.hexId, a.hexId) - getHexDistance(graph, p.hexId, b.hexId));
-  if (ahead.length === 0) {
-    throw new Error('Không có đối thủ nào ở phía trước để Đào Hang!');
-  }
-
-  const target = ahead[0];
-  const oldHex = p.hexId;
-  const behindHex = computePushBackHex(graph, target.hexId, 1, false);
-  const distToBehind = getHexDistance(graph, oldHex, behindHex);
-  const destHex = distToBehind <= 5 ? behindHex : computeAdvanceHex(graph, oldHex, 5);
-
-  p.pendingSelf = p.pendingSelf.filter(x => x !== 'Tý_DIA');
-  applySkillRelocation(state, graph, p, destHex, 'Đào Hang');
-  addLog(state, `🐀 Tý dùng Đào Hang (thay di chuyển), nhảy tới sau lưng ${target.zodiac}!`);
-
-  if (state.status === 'finished') {
-    await savePublicState(roomCode, state);
-    return;
-  }
-
-  const movedSteps = getHexDistance(graph, oldHex, destHex);
-  await finalizePostMoveEffects(roomCode, state, graph, playerId, destHex, movedSteps);
-  await savePublicState(roomCode, state);
-}
-
 export async function executeMove(roomCode, rawState, graph, targetHexId) {
   const state = cloneState(rawState);
-  if (!state.turn || state.turn.phase !== 'STEP5_MOVE') return;
+  if (!state.turn || state.turn.phase !== 'STEP3_MOVE') return;
 
   const pid = state.turn.playerId;
   const p = state.players[pid];
   const startHexId = p?.hexId;
   if (!p || !graph.nodes[startHexId]) {
-    throw new Error('Không xác định được vị trí hiện tại của quân cờ. Hãy tải lại phòng và kiểm tra trạng thái người chơi.');
+    throw new Error('Không xác định được vị trí quân cờ hiện tại.');
   }
   if (!p.isBot && (p.handCount || 0) > 4) {
-    throw new Error('Bạn đang cầm quá 4 thẻ! Hãy bỏ bớt thẻ về tối đa 4 lá trước khi di chuyển.');
+    throw new Error('Bạn đang cầm quá 4 thẻ! Hãy bỏ bớt về tối đa 4 lá trước khi di chuyển.');
   }
   if (!graph.nodes[targetHexId]) {
-    throw new Error('Ô đích không tồn tại trên bản đồ. Hãy chọn một ô viền xanh.');
+    throw new Error('Ô đích không hợp lệ. Hãy chọn một ô viền xanh!');
   }
 
   if (targetHexId === startHexId) {
@@ -1576,38 +1213,33 @@ export async function executeMove(roomCode, rawState, graph, targetHexId) {
   }
 
   const mp = calculateCurrentMp(state, graph);
-  const extraCost = state.blizzardRoundsLeft > 0 ? 1 : 0;
   const { reachable, pathByHex } = getReachableHexes(graph, startHexId, mp, {
-    extraCost,
+    extraCost: 0,
     flatCostOne: state.turn.flatCostOne
   });
   if (!reachable.has(targetHexId)) {
-    throw new Error(`Ô ${targetHexId} hiện không nằm trong tầm di chuyển (${mp} MP). Hãy chọn một ô đích đang được viền xanh.`);
+    throw new Error(`Ô này ngoài tầm đi hiện tại (${mp} bước). Hãy chọn một ô viền xanh.`);
   }
 
   const path = pathByHex[targetHexId] || [];
-  if (path.length === 0) {
-    throw new Error('Không tìm được đường đi tới ô đã chọn. Hãy thử chọn ô khác.');
-  }
-
   await walkPathAndFinish(roomCode, state, graph, pid, startHexId, path, 0, startHexId);
 }
 
 export async function resolveLavaChoice(roomCode, rawState, graph, playerId, action, cardIndex = null) {
   const state = cloneState(rawState);
-  if (!state.turn || state.turn.phase !== 'STEP5_LAVA_CHOICE' || !state.turn.pendingLava) return;
+  if (!state.turn || state.turn.phase !== 'STEP3_LAVA_CHOICE' || !state.turn.pendingLava) return;
   if (state.turn.playerId !== playerId) throw new Error('Không phải lượt của bạn!');
 
   const p = state.players[playerId];
   const { lavaHexId, prevHexId, remainingPath, movedSteps } = state.turn.pendingLava;
   state.turn.pendingLava = null;
-  state.turn.phase = 'STEP5_MOVE';
+  state.turn.phase = 'STEP3_MOVE';
 
   if (action === 'DROP_CARD') {
     const priv = await getPrivateData(roomCode, playerId);
     const hand = toArray(priv.hand);
     if (cardIndex === null || cardIndex < 0 || cardIndex >= hand.length) {
-      throw new Error('Hãy chọn một Thẻ Hỗ Trợ hợp lệ để bỏ!');
+      throw new Error('Hãy chọn 1 Thẻ Hỗ Trợ hợp lệ để bỏ!');
     }
     const [dropped] = hand.splice(cardIndex, 1);
     state.supportDiscard.push(dropped);
@@ -1616,80 +1248,25 @@ export async function resolveLavaChoice(roomCode, rawState, graph, playerId, act
     addLog(state, `🔥 ${p.zodiac} bỏ lá [${SUPPORT_CARD_DEFS[dropped]?.name || dropped}] để vượt Ô Lửa!`);
     await walkPathAndFinish(roomCode, state, graph, playerId, lavaHexId, toArray(remainingPath), movedSteps, prevHexId);
   } else {
-    addLog(state, `🔥 ${p.zodiac} chọn lùi lại 1 ô để giữ Thẻ Hỗ Trợ!`);
+    addLog(state, `🔥 ${p.zodiac} chọn lùi lại 1 bước né Ô Lửa để giữ thẻ!`);
     await finalizePostMoveEffects(roomCode, state, graph, playerId, prevHexId, Math.max(0, movedSteps - 1));
     await savePublicState(roomCode, state);
   }
 }
 
+// =====================================================================
+// 6. GIAO CHIẾN TỰ NGUYỆN, PHÍ QUA CẦU & TÁCH NHAU + MIỄN CHIẾN
+// =====================================================================
 async function startCombat1v1(roomCode, state, graph, attackerId, defenderId) {
   const atk = state.players[attackerId];
   const def = state.players[defenderId];
-  const season = graph.nodes[atk.hexId].season;
+  if (!atk || !def) return;
 
-  // Kiểm tra lá chắn hủy giao chiến từ Mão A / Hợi A / Hợi B (cấm phòng thủ ở Mùa Hạ)
-  if (season !== 'HA' && def?.statusFlags?.maoCancelCombat) {
-    if (def.statusFlags) delete def.statusFlags.maoCancelCombat;
-    atk.hexId = computePushBackHex(graph, atk.hexId, 2, false);
-    addLog(state, `🐇 Thế Thân kích hoạt! Hủy Giao chiến và đẩy ${atk.zodiac} lùi 2 ô!`);
-    state.turn.phase = 'STEP5_END';
-    return;
-  }
-  if (season !== 'HA' && def?.statusFlags?.hoiSleepShield) {
-    if (def.statusFlags) delete def.statusFlags.hoiSleepShield;
-    atk.hexId = computePushBackHex(graph, atk.hexId, 1, false);
-    addLog(state, `🐷 Giấc Ngủ Vàng hủy Giao chiến và đẩy ${atk.zodiac} lùi 1 ô!`);
-    state.turn.phase = 'STEP5_END';
-    return;
-  }
-  if (season !== 'HA' && def?.statusFlags?.hoiSleepSteal) {
-    if (def.statusFlags) delete def.statusFlags.hoiSleepSteal;
-    const stolen = await stealRandomCard(roomCode, state, defenderId, attackerId);
-    addLog(state, `🐷 Mộng Du hủy Giao chiến${stolen ? ` và cướp [${stolen}] từ ${atk.zodiac}` : ''}!`);
-    state.turn.phase = 'STEP5_END';
-    return;
-  }
+  // Chủ động khiêu chiến sẽ tự gỡ bỏ lá chắn Miễn Chiến đang có của bản thân
+  clearTruce(atk);
 
-  let atkBonus = (atk?.statusFlags?.combatBonusOnce || 0) + (atk?.statusFlags?.danRoarBonus || 0);
-  let defBonus = (def?.statusFlags?.combatBonusOnce || 0) + (def?.statusFlags?.guardBonus || 0);
-
-  // Kiểm tra Dần Ẩn A (Độc Tôn Giao Chiến)
-  if (atk?.statusFlags?.danSoloCheck) {
-    delete atk.statusFlags.danSoloCheck;
-    const hasThird = Object.values(state.players).some(o => o.id !== attackerId && o.id !== defenderId && getHexDistance(graph, atk.hexId, o.hexId) <= 2);
-    if (!hasThird) atkBonus += 5;
-  }
-  if (def?.statusFlags?.danSoloCheck) {
-    delete def.statusFlags.danSoloCheck;
-    const hasThird = Object.values(state.players).some(o => o.id !== attackerId && o.id !== defenderId && getHexDistance(graph, def.hexId, o.hexId) <= 2);
-    if (!hasThird) defBonus += 5;
-  }
-
-  // Kiểm tra Thân Ẩn B (Bắt Chước Tuyệt Đối)
-  if (atk?.statusFlags?.thanCopyBonus) {
-    delete atk.statusFlags.thanCopyBonus;
-    atkBonus += defBonus + 2;
-  }
-  if (def?.statusFlags?.thanCopyBonus) {
-    delete def.statusFlags.thanCopyBonus;
-    defBonus += atkBonus + 2;
-  }
-
-  // Kiểm tra Tỵ Ẩn B (Răng Nanh Ngầm)
-  let atkBanCards = false;
-  let defBanCards = false;
-  if (atk?.statusFlags?.tyFangCombat) {
-    delete atk.statusFlags.tyFangCombat;
-    defBanCards = true;
-    def.statusFlags.poisoned = true;
-    addLog(state, `🐍 Răng Nanh Ngầm: ${def.zodiac} bị cấm dùng Thẻ Hỗ Trợ trận này và -3 MP lượt sau!`);
-  }
-  if (def?.statusFlags?.tyFangCombat) {
-    delete def.statusFlags.tyFangCombat;
-    atkBanCards = true;
-    atk.statusFlags.poisoned = true;
-    addLog(state, `🐍 Răng Nanh Ngầm: ${atk.zodiac} bị cấm dùng Thẻ Hỗ Trợ trận này và -3 MP lượt sau!`);
-  }
+  const season = resolveSeasonOfHex(graph, atk.hexId);
+  const atkBonus = (state.turn?.playerId === attackerId ? (state.turn.combatBonusTurn || 0) : 0);
 
   state.turn.phase = 'COMBAT_1V1';
   state.combat = {
@@ -1698,24 +1275,55 @@ async function startCombat1v1(roomCode, state, graph, attackerId, defenderId) {
     defenderId,
     season,
     atkBonus,
-    defBonus,
+    defBonus: 0,
     atkReady: false,
     defReady: false,
-    atkBanCards,
-    defBanCards,
-    peaceProposedBy: null,
-    peaceDeclined: false
+    atkUsedSecret: false,
+    defUsedSecret: false,
+    atkStealOnWin: false,
+    defStealOnWin: false,
+    atkPhanDon: false,
+    defPhanDon: false
   };
-  if (atk?.statusFlags) delete atk.statusFlags.combatBonusOnce;
-  if (def?.statusFlags) delete def.statusFlags.combatBonusOnce;
-  addLog(state, `⚔️ GIAO CHIẾN 1v1: ${atk.zodiac} vs ${def.zodiac}!`);
+  addLog(state, `⚔️ GIAO CHIẾN 1v1 (${SEASONS[season]?.name || season}): ${atk.zodiac} khiêu chiến ${def.zodiac}!`);
 }
 
-export async function chooseCombatTarget(roomCode, rawState, graph, targetId) {
+export async function startVoluntaryCombat(roomCode, rawState, graph, targetId) {
   const state = cloneState(rawState);
-  if (!state.turn || state.turn.phase !== 'COMBAT_CHOOSE') return;
+  if (!state.turn || state.turn.phase !== 'COMBAT_DECIDE') return;
+  if (!state.turn.combatTargets.includes(targetId)) return;
   await startCombat1v1(roomCode, state, graph, state.turn.playerId, targetId);
-  if (state.turn.phase === 'STEP5_END') {
+  await savePublicState(roomCode, state);
+}
+
+export async function skipVoluntaryCombat(roomCode, rawState, graph) {
+  const state = cloneState(rawState);
+  if (!state.turn || state.turn.phase !== 'COMBAT_DECIDE') return;
+  if (state.turn.bridgeBlockers?.length > 0) {
+    throw new Error('Đối thủ đang đứng chắn ngay trên Cầu Ngắn — hãy chọn Đánh cướp cầu hoặc Đưa 1 thẻ qua cầu!');
+  }
+  const p = state.players[state.turn.playerId];
+  addLog(state, `🕊️ ${p.zodiac} chọn đi qua hòa bình, không gây chiến.`);
+  await finishTurnInternal(roomCode, state, graph);
+  await savePublicState(roomCode, state);
+}
+
+export async function payBridgeToll(roomCode, rawState, graph, blockerId, cardIndex = 0) {
+  const state = cloneState(rawState);
+  if (!state.turn || state.turn.phase !== 'COMBAT_DECIDE') return;
+  const pid = state.turn.playerId;
+  const p = state.players[pid];
+  const blocker = state.players[blockerId];
+  if (!p || !blocker) return;
+
+  const givenCard = await transferSpecificCard(roomCode, state, pid, blockerId, cardIndex);
+  if (!givenCard) {
+    throw new Error('Bạn không có Thẻ Hỗ Trợ nào trên tay để trả phí qua cầu — buộc phải Đánh cướp cầu!');
+  }
+
+  applySkillRelocation(state, graph, p, computeAdvanceHex(graph, p.hexId, 1), 'Qua Cầu Hòa Bình');
+  addLog(state, `🎫 ${p.zodiac} đưa lá [${givenCard}] cho ${blocker.zodiac} để bước qua bên kia Cầu Ngắn êm đẹp!`);
+  if (state.status !== 'finished') {
     await finishTurnInternal(roomCode, state, graph);
   }
   await savePublicState(roomCode, state);
@@ -1727,9 +1335,6 @@ export async function useCombatWeaponCard(roomCode, rawState, playerId, cardInde
   const isAtk = state.combat.attackerId === playerId;
   const isDef = state.combat.defenderId === playerId;
   if (!isAtk && !isDef) return;
-  if ((isAtk && state.combat.atkBanCards) || (isDef && state.combat.defBanCards)) {
-    throw new Error('Bạn đang bị Răng Nanh Ngầm của Tỵ cấm dùng Thẻ Hỗ Trợ trong trận này!');
-  }
 
   const priv = await getPrivateData(roomCode, playerId);
   const hand = toArray(priv.hand);
@@ -1741,80 +1346,29 @@ export async function useCombatWeaponCard(roomCode, rawState, playerId, cardInde
 
   if (isAtk) state.combat.atkBonus += 3;
   else state.combat.defBonus += 3;
-  addLog(state, `🗡️ ${state.players[playerId].zodiac} rút Vũ Khí Bí Mật (+3 điểm giao chiến)!`);
+  addLog(state, `🗡️ ${state.players[playerId].zodiac} rút Vũ Khí Bí Mật (+3 điểm chiến đấu)!`);
   await savePublicState(roomCode, state);
   return state;
-}
-
-export async function combatPeace(roomCode, rawState, graph, playerId) {
-  const state = cloneState(rawState);
-  if (!state.combat || state.combat.type !== '1V1') return;
-  if (state.combat.season === 'THU') throw new Error('Mùa Thu cấm Hòa bình — bắt buộc giao chiến!');
-  const c = state.combat;
-  if (playerId !== c.attackerId && playerId !== c.defenderId) return;
-
-  const oppId = playerId === c.attackerId ? c.defenderId : c.attackerId;
-  const me = state.players[playerId];
-  const opp = state.players[oppId];
-
-  if (opp?.isBot) {
-    const myBonus = playerId === c.attackerId ? c.atkBonus : c.defBonus;
-    const botBonus = playerId === c.attackerId ? c.defBonus : c.atkBonus;
-    if (opp.hp <= 2 || myBonus > botBonus) {
-      addLog(state, `🕊️ ${me.zodiac} đề nghị và ${opp.zodiac} (Bot) đồng ý HÒA BÌNH, bỏ qua giao chiến!`);
-      state.combat = null;
-      await finishTurnInternal(roomCode, state, graph);
-    } else {
-      c.peaceProposedBy = null;
-      c.peaceDeclined = true;
-      addLog(state, `⚔️ ${opp.zodiac} (Bot) từ chối Hòa bình — sẵn sàng giao chiến!`);
-    }
-    await savePublicState(roomCode, state);
-    return;
-  }
-
-  if (!c.peaceProposedBy) {
-    c.peaceProposedBy = playerId;
-    c.peaceDeclined = false;
-    addLog(state, `🕊️ ${me.zodiac} đề nghị HÒA BÌNH! Đang chờ ${opp.zodiac} đồng ý...`);
-  } else if (c.peaceProposedBy !== playerId) {
-    addLog(state, `🕊️ Cả ${me.zodiac} và ${opp.zodiac} đồng ý HÒA BÌNH, bỏ qua giao chiến!`);
-    state.combat = null;
-    await finishTurnInternal(roomCode, state, graph);
-  }
-  await savePublicState(roomCode, state);
-}
-
-export async function combatDeclinePeace(roomCode, rawState, playerId) {
-  const state = cloneState(rawState);
-  if (!state.combat || state.combat.type !== '1V1') return;
-  const c = state.combat;
-  if (playerId !== c.attackerId && playerId !== c.defenderId) return;
-  c.peaceProposedBy = null;
-  c.peaceDeclined = true;
-  addLog(state, `⚔️ ${state.players[playerId].zodiac} từ chối Hòa bình — quyết đấu 2d6!`);
-  await savePublicState(roomCode, state);
 }
 
 export async function combatYield(roomCode, rawState, graph, playerId) {
   const state = cloneState(rawState);
   if (!state.combat || state.combat.type !== '1V1') return;
-  const loserId = playerId;
-  if (loserId !== state.combat.attackerId && loserId !== state.combat.defenderId) return;
-  const winnerId = loserId === state.combat.attackerId ? state.combat.defenderId : state.combat.attackerId;
-  const loser = state.players[loserId];
+  if (state.bluff) throw new Error('Hãy chờ giải quyết xong pha Hô Chiêu Tuyệt Mật!');
+
+  const c = state.combat;
+  if (playerId !== c.attackerId && playerId !== c.defenderId) return;
+  const winnerId = playerId === c.attackerId ? c.defenderId : c.attackerId;
+  const loser = state.players[playerId];
   const winner = state.players[winnerId];
+  const pushSteps = c.season === 'HA' ? 3 : 2;
 
-  addLog(state, `🏳️ ${loser.zodiac} tuyên bố NHƯỜNG trước ${winner.zodiac}!`);
-  await applyDamage(roomCode, state, graph, loserId, 'Nhường trong giao chiến');
-
-  if (loser.statusFlags.tyYieldPoison) {
-    delete loser.statusFlags.tyYieldPoison;
-    addLog(state, `🐍 Độc Tâm kích hoạt! ${loser.zodiac} không bị đẩy lùi; ${winner.zodiac} trúng độc (-1❤️ và -3 MP lượt sau)!`);
-    await applyDamage(roomCode, state, graph, winnerId, 'Độc Tâm của Tỵ');
-    winner.statusFlags.poisoned = true;
-  } else if (state.combat.season !== 'THU') {
-    loser.hexId = computePushBackHex(graph, loser.hexId, 1, false);
+  addLog(state, `🏳️ ${loser.zodiac} chủ động Nhường đường trước ${winner.zodiac}!`);
+  const dmgRes = await applyDamage(roomCode, state, graph, playerId, `Nhường trận trước ${winner.zodiac}`, true);
+  if (!dmgRes.ko) {
+    loser.hexId = computePushBackHex(graph, loser.hexId, pushSteps, false);
+    grantTruce(loser);
+    addLog(state, `🛡️ ${loser.zodiac} lùi ${pushSteps} ô và nhận Token Miễn Chiến tới hết lượt kế tiếp!`);
   }
 
   state.combat = null;
@@ -1823,7 +1377,8 @@ export async function combatYield(roomCode, rawState, graph, playerId) {
 }
 
 async function resolveCombat1v1Internal(roomCode, state, graph) {
-  const { attackerId, defenderId, atkBonus, defBonus, season } = state.combat;
+  const c = state.combat;
+  const { attackerId, defenderId, atkBonus, defBonus, season } = c;
   let rA, rD, tA, tD;
   do {
     rA = rollDie() + rollDie();
@@ -1832,56 +1387,36 @@ async function resolveCombat1v1Internal(roomCode, state, graph) {
     tD = rD + defBonus;
   } while (tA === tD);
 
-  const winnerId = tA > tD ? attackerId : defenderId;
-  const loserId = tA > tD ? defenderId : attackerId;
+  const atkWon = tA > tD;
+  const winnerId = atkWon ? attackerId : defenderId;
+  const loserId = atkWon ? defenderId : attackerId;
   const atk = state.players[attackerId];
   const def = state.players[defenderId];
-  const loser = state.players[loserId];
   const winner = state.players[winnerId];
+  const loser = state.players[loserId];
 
-  addLog(state, `⚔️ Kết quả 1v1: ${atk.zodiac} (${rA}+${atkBonus}=${tA}) vs ${def.zodiac} (${rD}+${defBonus}=${tD}) → ${winner.zodiac} thắng!`);
+  addLog(state, `🎲 Tung 2d6: ${atk.zodiac} (${rA}+${atkBonus}=${tA}) vs ${def.zodiac} (${rD}+${defBonus}=${tD}) → ${winner.zodiac} thắng!`);
 
-  // Tự động kiểm tra Hộ Thân Phù của bên thua (trừ Mùa Hạ cấm phòng thủ)
-  let blockedByTalisman = false;
-  if (season !== 'HA') {
-    const lPriv = await getPrivateData(roomCode, loserId);
-    const lHand = toArray(lPriv.hand);
-    const idx = lHand.indexOf('HO_THAN');
-    if (idx !== -1) {
-      lHand.splice(idx, 1);
-      state.supportDiscard.push('HO_THAN');
-      loser.handCount = lHand.length;
-      await savePrivateData(roomCode, loserId, { ...lPriv, hand: lHand });
-      blockedByTalisman = true;
-      addLog(state, `🛡️ ${loser.zodiac} kích hoạt Hộ Thân Phù chặn mất Mệnh Bài!`);
-    }
-  }
+  const loserHasPhanDon = atkWon ? c.defPhanDon : c.atkPhanDon;
+  const winnerHasSteal = atkWon ? c.atkStealOnWin : c.defStealOnWin;
 
-  if (!blockedByTalisman) {
-    await applyDamage(roomCode, state, graph, loserId, `Thua giao chiến trước ${winner.zodiac}`);
-  }
-
-  if (winner.statusFlags?.thanStealOnWin) {
-    delete winner.statusFlags.thanStealOnWin;
-    const stolen = await stealRandomCard(roomCode, state, winnerId, loserId);
-    if (stolen) addLog(state, `🐒 Bắt Chước Tuyệt Đối: ${winner.zodiac} cướp [${stolen}] từ ${loser.zodiac}!`);
-  }
-  if (loser.statusFlags?.thanStealOnWin) delete loser.statusFlags.thanStealOnWin;
-
-  // Kiểm tra Sửu A (Bất Khuất miễn đẩy lùi) và Sửu B (Phản Lực Trâu Điên)
-  const immunePush = !!loser.statusFlags?.suuImmunePush;
-  if (atk.statusFlags) delete atk.statusFlags.suuImmunePush;
-  if (def.statusFlags) delete def.statusFlags.suuImmunePush;
-
-  if (loser.statusFlags.suuCounter) {
-    delete loser.statusFlags.suuCounter;
-    applySkillRelocation(state, graph, loser, computeAdvanceHex(graph, loser.hexId, 1), 'Phản Lực Trâu Điên');
+  if (loserHasPhanDon) {
     winner.hexId = computePushBackHex(graph, winner.hexId, 2, false);
-    addLog(state, `🐂 Phản Lực Trâu Điên! ${loser.zodiac} tiến +1 ô và hất ${winner.zodiac} lùi 2 ô!`);
-  } else if (immunePush) {
-    addLog(state, `🐂 Bất Khuất: ${loser.zodiac} miễn bị đẩy lùi!`);
-  } else if (season !== 'THU') {
-    loser.hexId = computePushBackHex(graph, loser.hexId, 1, false);
+    grantTruce(loser);
+    addLog(state, `🛡️ Phản Đòn phát nổ! ${loser.zodiac} không mất ❤️, nhận Miễn Chiến 🛡️ và hất ngược ${winner.zodiac} lùi 2 ô!`);
+  } else {
+    if (winnerHasSteal) {
+      const stolen = await stealRandomCard(roomCode, state, winnerId, loserId);
+      if (stolen) addLog(state, `⚔️ Ám Chiêu: ${winner.zodiac} cướp lá [${stolen}] từ ${loser.zodiac}!`);
+    }
+
+    const pushSteps = season === 'HA' ? 3 : 2;
+    const dmgRes = await applyDamage(roomCode, state, graph, loserId, `Thua giao chiến trước ${winner.zodiac}`, true);
+    if (!dmgRes.ko) {
+      loser.hexId = computePushBackHex(graph, loser.hexId, pushSteps, false);
+      grantTruce(loser);
+      addLog(state, `🛡️ ${loser.zodiac} lùi ${pushSteps} ô tách khỏi điểm nóng và nhận Token Miễn Chiến!`);
+    }
   }
 
   state.combat = null;
@@ -1891,6 +1426,8 @@ async function resolveCombat1v1Internal(roomCode, state, graph) {
 export async function combatSetReady(roomCode, rawState, graph, playerId) {
   const state = cloneState(rawState);
   if (!state.combat || state.combat.type !== '1V1') return;
+  if (state.bluff) throw new Error('Hãy giải quyết xong pha Hô Chiêu Tuyệt Mật trước khi tung 2d6!');
+
   const c = state.combat;
   if (playerId === c.attackerId) c.atkReady = true;
   else if (playerId === c.defenderId) c.defReady = true;
@@ -1899,7 +1436,7 @@ export async function combatSetReady(roomCode, rawState, graph, playerId) {
   if (c.atkReady && c.defReady) {
     await resolveCombat1v1Internal(roomCode, state, graph);
   } else {
-    addLog(state, `✅ ${state.players[playerId].zodiac} đã sẵn sàng tung xúc xắc!`);
+    addLog(state, `✅ ${state.players[playerId].zodiac} đã sẵn sàng tung 2d6!`);
   }
   await savePublicState(roomCode, state);
 }
@@ -1907,84 +1444,40 @@ export async function combatSetReady(roomCode, rawState, graph, playerId) {
 export async function resolveCombatRoll(roomCode, rawState, graph) {
   const state = cloneState(rawState);
   if (!state.combat) return;
-
-  if (state.combat.type === 'MELEE') {
-    const scores = state.combat.participants.map(id => ({ id, total: rollDie() + rollDie() }));
-    scores.sort((a, b) => b.total - a.total);
-    const high = scores[0].total;
-    const low = scores[scores.length - 1].total;
-    const winners = scores.filter(s => s.total === high);
-    let losers = scores.filter(s => s.total === low);
-
-    addLog(state, `⚔️ Kết quả Hỗn chiến: ${scores.map(s => `${state.players[s.id].zodiac}(${s.total})`).join(' - ')}`);
-    for (const w of winners) {
-      const winner = state.players[w.id];
-      const step = winners.length > 1 ? 1 : 2;
-      applySkillRelocation(state, graph, winner, computeAdvanceHex(graph, winner.hexId, step), 'Thắng Hỗn Chiến');
-    }
-    if (high !== low) {
-      let tieRound = 0;
-      while (losers.length > 1 && tieRound < 10) {
-        tieRound += 1;
-        const rerolls = losers.map(l => ({ id: l.id, total: rollDie() + rollDie() }));
-        rerolls.sort((a, b) => a.total - b.total);
-        const minR = rerolls[0].total;
-        addLog(state, `🎲 Hòa chót Hỗn chiến (lượt phụ ${tieRound}): ${rerolls.map(r => `${state.players[r.id].zodiac}(${r.total})`).join(' - ')}`);
-        losers = rerolls.filter(r => r.total === minR);
-      }
-      for (const l of losers) {
-        await applyDamage(roomCode, state, graph, l.id, 'Thua Hỗn chiến');
-        if (graph.nodes[state.players[l.id].hexId].season !== 'THU') {
-          state.players[l.id].hexId = computePushBackHex(graph, state.players[l.id].hexId, 1, false);
-        }
-      }
-    }
-    state.combat = null;
-    await finishTurnInternal(roomCode, state, graph);
-    await savePublicState(roomCode, state);
-    return;
-  }
-
-  // Fallback gọi trực tiếp 1v1 (ví dụ Bot vs Bot)
   await resolveCombat1v1Internal(roomCode, state, graph);
   await savePublicState(roomCode, state);
 }
 
 async function finishTurnInternal(roomCode, state, graph) {
   if (state.status === 'finished') return;
+
+  // Nếu người vừa kết thúc lượt có Token Miễn Chiến từ vòng trước -> hết hạn Miễn Chiến!
+  const finishedPid = state.turn?.playerId;
+  const finishedPlayer = finishedPid ? state.players[finishedPid] : null;
+  if (finishedPlayer?.statusFlags?.truceExpiring) {
+    clearTruce(finishedPlayer);
+  }
+
   const n = state.turnOrder.length;
   state.turnsInRound += 1;
-
-  let needEndRoundEvent = false;
   if (state.turnsInRound >= n) {
     state.turnsInRound = 0;
-    needEndRoundEvent = !state.roundEventTriggered;
     state.round += 1;
     state.roundEventTriggered = false;
-    if (state.blizzardRoundsLeft > 0) state.blizzardRoundsLeft -= 1;
-    if (state.reverseRoundsLeft > 0) {
-      state.reverseRoundsLeft -= 1;
-      if (state.reverseRoundsLeft === 0 && !state.reverseUntilPlayerId) {
-        state.direction = 1;
-        addLog(state, `🌀 Thời Không Đảo Lộn kết thúc — chiều đi trở về bình thường.`);
-      }
-    }
   }
 
   state.currentTurnIdx = (state.currentTurnIdx + state.direction + n) % n;
   initNewTurn(state);
-
-  if (needEndRoundEvent) {
-    addLog(state, `🌙 Hết vòng ${state.round - 1} chưa có Sự Kiện → tự rút 1 Thẻ Sự Kiện áp dụng đầu vòng ${state.round}!`);
-    await triggerEventCard(roomCode, state, graph, state.turn.playerId);
-    // Sự kiện cuối vòng tính cho vòng vừa kết thúc; vòng mới vẫn có thể gặp Sự Kiện mới nếu vào Giờ Trống.
-    state.roundEventTriggered = false;
-  }
 }
 
-// Hỗ trợ chạy nhanh 1 lượt cho Bot (hỗ trợ cả thủ công và Auto-Bot)
+// =====================================================================
+// 7. AUTO-BOT THÔNG MINH CHO LUẬT v4.0 (GỌN, BIẾT BLUFF & KHÔNG KẸT CẦU)
+// =====================================================================
 export async function runBotStep(roomCode, rawState, graph) {
   let state = cloneState(rawState);
+
+  if (state.bluff) return;
+
   if (state.status === 'draft') {
     const pid = state.draftOrder[state.draftIdx];
     if (!state.players[pid]?.isBot) return;
@@ -1994,18 +1487,10 @@ export async function runBotStep(roomCode, rawState, graph) {
     await pickStartHex(roomCode, state, pid, pick);
     return;
   }
-  if (state.pendingSkillChoice) {
-    const sc = state.pendingSkillChoice;
-    if (state.players[sc.playerId]?.isBot) {
-      const choice = (sc.type === 'Tự thân' && state.turn?.playerId !== sc.playerId) ? 'SAVE' : 'USE';
-      await resolveSkillChoice(roomCode, state, graph, choice);
-      return;
-    }
-  }
 
   if (state.status !== 'playing' || !state.turn) return;
 
-  // Nếu đang COMBAT_1V1: nếu cả 2 bên đã sẵn sàng -> phân định ngay; nếu có Bot chưa Sẵn sàng -> Bot dùng Vũ Khí nếu có rồi Sẵn sàng
+  // Bot xử lý trong Giao chiến 1v1
   if (state.turn.phase === 'COMBAT_1V1' && state.combat?.type === '1V1') {
     const c = state.combat;
     if (c.atkReady && c.defReady) {
@@ -2015,14 +1500,25 @@ export async function runBotStep(roomCode, rawState, graph) {
     const botId = (state.players[c.attackerId]?.isBot && !c.atkReady) ? c.attackerId
       : ((state.players[c.defenderId]?.isBot && !c.defReady) ? c.defenderId : null);
     if (botId) {
+      const bot = state.players[botId];
       const isAtk = botId === c.attackerId;
-      const banned = isAtk ? c.atkBanCards : c.defBanCards;
-      if (!banned) {
+      const usedSec = isAtk ? c.atkUsedSecret : c.defUsedSecret;
+
+      // Bot có cơ hội tung Tuyệt Mật (có cả nói thật lẫn nói dối!) để đấu trí với người chơi
+      if (bot.hasSecret && !usedSec && Math.random() < 0.45) {
         const priv = await getPrivateData(roomCode, botId);
-        const wIdx = toArray(priv.hand).indexOf('VU_KHI');
-        if (wIdx !== -1) {
-          state = await useCombatWeaponCard(roomCode, state, botId, wIdx) || state;
-        }
+        const real = priv.secretCard;
+        const tellTruth = real && SECRET_CARD_DEFS[real]?.contexts.includes('COMBAT') && Math.random() < 0.68;
+        const pool = ['AM_CHIEU', 'PHAN_DON', 'KIM_THIEN'];
+        const claim = tellTruth ? real : pool[Math.floor(Math.random() * pool.length)];
+        await declareSecretBluff(roomCode, state, graph, botId, claim);
+        return;
+      }
+
+      const priv = await getPrivateData(roomCode, botId);
+      const wIdx = toArray(priv.hand).indexOf('VU_KHI');
+      if (wIdx !== -1) {
+        state = await useCombatWeaponCard(roomCode, state, botId, wIdx) || state;
       }
       await combatSetReady(roomCode, state, graph, botId);
     }
@@ -2035,55 +1531,81 @@ export async function runBotStep(roomCode, rawState, graph) {
 
   if (state.turn.phase === 'STEP1_ROLL') {
     await rollThreeDice(roomCode, state);
-  } else if (state.turn.phase === 'STEP2_SPLIT') {
-    const indexed = state.turn.dice.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v);
-    const moveIdx = indexed[0].i;
-    const clockIndices = [0, 1, 2].filter(i => i !== moveIdx);
-    await confirmDiceSplit(roomCode, state, clockIndices);
-  } else if (state.turn.phase === 'STEP3_CLOCK') {
-    await proceedToStep4(roomCode, state, graph);
-  } else if (state.turn.phase === 'STEP4_ACTION') {
-    if (state.turn.linhKhiPending) {
-      await chooseLinhKhi(roomCode, state, 'MP');
-    } else {
-      if (p.savedSkill && p.cooldownTD === 0) {
-        state = await useSavedSkill(roomCode, state, graph, pid) || state;
+  } else if (state.turn.phase === 'STEP1_SPLIT') {
+    // Bot ưu tiên viên bước đi tốt nhưng tránh quay vào giờ đối thủ dẫn đầu nếu có thể
+    const dice = state.turn.dice;
+    const { leaders } = getRankings(state, graph);
+    let bestMoveIdx = 0;
+    let bestScore = -999;
+
+    for (let mIdx = 0; mIdx < 3; mIdx++) {
+      const cIdx = [0, 1, 2].filter(i => i !== mIdx);
+      const cSum = dice[cIdx[0]] + dice[cIdx[1]];
+      const targetHr = ((state.clockHour - 1 + cSum) % 12) + 1;
+      const hrZod = ZODIACS[targetHr - 1];
+      const hrOwner = Object.values(state.players).find(pl => pl.zodiac === hrZod);
+      let score = dice[mIdx] * 2;
+      if (hrOwner?.id === pid) score += 5;
+      else if (hrOwner && leaders.includes(hrOwner.id)) score -= 3;
+      if (score > bestScore) {
+        bestScore = score;
+        bestMoveIdx = mIdx;
       }
-      if (state.turn.cardsUsed < 2) {
-        const priv = await getPrivateData(roomCode, pid);
-        const hand = toArray(priv.hand);
-        const season = graph.nodes[p.hexId]?.season;
-        let cardIdx = -1;
-        if (p.hp < 3) cardIdx = hand.indexOf('HOI_SINH');
-        if (cardIdx === -1 && (season === 'THU' || season === 'DONG')) cardIdx = hand.indexOf('GIO_MUA');
-        if (cardIdx === -1) cardIdx = hand.indexOf('THAN_HANH');
-        if (cardIdx !== -1) {
-          state = await playSupportCard(roomCode, state, graph, pid, cardIdx) || state;
-        }
-      }
-      await proceedToStep5(roomCode, state, graph);
     }
-  } else if (state.turn.phase === 'STEP5_MOVE') {
+    const clockIndices = [0, 1, 2].filter(i => i !== bestMoveIdx);
+    await confirmDiceSplit(roomCode, state, graph, clockIndices);
+  } else if (state.turn.phase === 'STEP2_CLOCK') {
+    await bendClockAndResolve(roomCode, state, graph, 0);
+  } else if (state.turn.phase === 'STEP3_MOVE') {
+    if (state.turn.cardsUsed < 1) {
+      const priv = await getPrivateData(roomCode, pid);
+      const hand = toArray(priv.hand);
+      const season = resolveSeasonOfHex(graph, p.hexId);
+      let cardIdx = -1;
+      if (season === 'THU' || season === 'DONG' || season === 'HA') cardIdx = hand.indexOf('GIO_MUA');
+      if (cardIdx === -1) cardIdx = hand.indexOf('THAN_HANH');
+      if (cardIdx !== -1) {
+        state = await playSupportCard(roomCode, state, graph, pid, cardIdx) || state;
+      }
+    }
+
     const mp = calculateCurrentMp(state, graph);
-    const extraCost = state.blizzardRoundsLeft > 0 ? 1 : 0;
     const { reachable } = getReachableHexes(graph, p.hexId, mp, {
-      extraCost,
+      extraCost: 0,
       flatCostOne: state.turn.flatCostOne
     });
     let bestHex = p.hexId;
-    let bestDist = graph.nodes[p.hexId].distToFinish;
+    let bestDist = graph.nodes[p.hexId]?.distToFinish ?? 999;
     for (const h of reachable) {
-      if (graph.nodes[h].distToFinish < bestDist) {
-        bestDist = graph.nodes[h].distToFinish;
+      const d = graph.nodes[h]?.distToFinish ?? 999;
+      if (d < bestDist) {
+        bestDist = d;
         bestHex = h;
       }
     }
     await executeMove(roomCode, state, graph, bestHex);
-  } else if (state.turn.phase === 'STEP5_LAVA_CHOICE') {
+  } else if (state.turn.phase === 'STEP3_LAVA_CHOICE') {
     await resolveLavaChoice(roomCode, state, graph, pid, 'PUSH_BACK');
-  } else if (state.turn.phase === 'COMBAT_CHOOSE') {
-    await chooseCombatTarget(roomCode, state, graph, state.turn.combatTargets[0]);
-  } else if (state.turn.phase === 'COMBAT_MELEE') {
-    await resolveCombatRoll(roomCode, state, graph);
+  } else if (state.turn.phase === 'COMBAT_DECIDE') {
+    const blockers = toArray(state.turn.bridgeBlockers);
+    if (blockers.length > 0) {
+      if (p.hp <= 1 && (p.handCount || 0) > 0) {
+        await payBridgeToll(roomCode, state, graph, blockers[0], 0);
+      } else {
+        await startVoluntaryCombat(roomCode, state, graph, blockers[0]);
+      }
+      return;
+    }
+
+    // Bot chỉ chủ động khiêu chiến nếu đối thủ đang đứng gần Đích hơn mình hoặc Bot đang sung sức (≥ 2❤️)
+    const myDist = graph.nodes[p.hexId]?.distToFinish ?? 999;
+    const targets = toArray(state.turn.combatTargets).map(id => state.players[id]).filter(Boolean);
+    const aheadTarget = targets.find(t => (graph.nodes[t.hexId]?.distToFinish ?? 999) <= myDist);
+
+    if (p.hp >= 2 && aheadTarget && Math.random() < 0.65) {
+      await startVoluntaryCombat(roomCode, state, graph, aheadTarget.id);
+    } else {
+      await skipVoluntaryCombat(roomCode, state, graph);
+    }
   }
 }

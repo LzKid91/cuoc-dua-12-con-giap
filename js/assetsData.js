@@ -28,13 +28,9 @@ export const CARD_IMG = {
   THAN_HANH:   'assets/cards/than_hanh.webp',
   VU_KHI:      null,
   HO_THAN:     null,
-  SUONG_MU:    null,
   GIO_MUA:     null,
   DICH_CHUYEN: 'assets/cards/dich_chuyen.webp',
   CAM_BAY:     'assets/cards/cam_bay.webp',
-  KHOA_CHIEU:  'assets/cards/khoa_chieu.webp',
-  DOAT_BAO:    null,
-  HOI_SINH:    null,
   CARD_BACK:   null
 };
 
@@ -44,12 +40,8 @@ export const CARD_FALLBACK_EMOJI = {
   THAN_HANH:   '⚡',
   VU_KHI:      '🗡️',
   HO_THAN:     '🛡️',
-  SUONG_MU:    '🌫️',
-  GIO_MUA:     '🌪️',
+  GIO_MUA:     '🌬️',
   DICH_CHUYEN: '🌀',
   CAM_BAY:     '🪤',
-  KHOA_CHIEU:  '🔒',
-  DOAT_BAO:    '🧤',
-  HOI_SINH:    '🌿',
   CARD_BACK:   '🃏'
 };

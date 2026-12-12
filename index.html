@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cuộc Đua 12 Con Giáp – Online v3.1</title>
+  <title>Cuộc Đua 12 Con Giáp – Online v4.0</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;0,800;0,900;1,600&family=Plus+Jakarta+Sans:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
@@ -54,7 +54,7 @@
           <span class="title-accent">12</span> <span class="title-gradient">Con Giáp</span>
         </h1>
         <p class="hero-desc">
-          Tranh đoạt vị trí Thiên Đình qua 4 mùa luân chuyển và 24 canh giờ thời không.
+          Tranh đoạt ngôi vị Thiên Đình qua 4 mùa luân chuyển, Đồng Hồ 12 Giờ và những pha Hô Chiêu Tuyệt Mật đầy cân não.
         </p>
 
         <!-- Form Card thao tác tạo & vào phòng -->
@@ -182,18 +182,19 @@
       </button>
       <div id="boardLegendDrawer" class="board-legend-drawer" style="display:none;">
         <div class="legend-header">
-          <strong>🗺️ Chú giải bản đồ v3.1</strong>
+          <strong>🗺️ Chú giải bản đồ v4.0</strong>
           <button id="btnCloseLegend" class="legend-close-btn" type="button">✕</button>
         </div>
         <div class="legend-list">
-          <div><span class="leg-dot" style="background:#DFF0D8;border-color:#A3D9A5;"></span> <b>Đồng bằng / Đường mòn:</b> 1 MP</div>
-          <div><span class="leg-dot" style="background:#42A5F5;border-color:#1E88E5;"></span> <b>Sông Suối:</b> Vật cản (cấm đi/dịch chuyển)</div>
-          <div><span class="leg-dot" style="background:#FF6E40;border-color:#D84315;"></span> <b>Ô Lửa (Hạ):</b> 1 MP; bỏ 1 thẻ hoặc lùi 1 ô</div>
-          <div><span class="leg-dot" style="background:#8D4925;border-color:#5D4037;"></span> <b>Rừng Phong (Thu):</b> 2 MP, che Thiên Thạch</div>
-          <div><span class="leg-dot" style="background:#CFD8DC;border-color:#90A4AE;"></span> <b>Tuyết Dày (Đông):</b> 3 MP (dùng Bước Tối Thiểu)</div>
-          <div><span class="leg-dot" style="background:#80DEEA;border-color:#00ACC1;"></span> <b>Băng Trơn (Đông):</b> 1 MP + trượt thêm 1 ô</div>
-          <div><span class="leg-dot" style="background:#FFC107;border-color:#FF8F00;"></span> <b>Trạm +1/+2:</b> Rút thẻ (1 lần/ván mỗi trạm)</div>
-          <div><span class="leg-dot" style="background:#A1887F;border-color:#4E342E;"></span> <b>Cầu Dài 2 MP (An toàn) · Cầu Ngắn 1 MP (Có bẫy)</b></div>
+          <div><span class="leg-dot" style="background:#DFF0D8;border-color:#81C784;"></span> <b>Đồng cỏ / Đường mòn:</b> 1 bước</div>
+          <div><span class="leg-dot" style="background:#29B6F6;border-color:#0288D1;"></span> <b>Sông Suối / Vách Núi:</b> Cấm đi xuyên qua</div>
+          <div><span class="leg-dot" style="background:#FCE4EC;border-color:#C2185B;"></span> <b>Trạm Xuân (+❤️🃏):</b> Hồi +1❤️ & rút 1 thẻ</div>
+          <div><span class="leg-dot" style="background:#FF7043;border-color:#D84315;"></span> <b>Ô Lửa (Hạ):</b> Bỏ 1 thẻ hoặc lùi 1 bước né lửa</div>
+          <div><span class="leg-dot" style="background:#A0522D;border-color:#5D2906;"></span> <b>Rừng Phong (Thu):</b> Tốn 2 bước</div>
+          <div><span class="leg-dot" style="background:#CFD8DC;border-color:#607D8B;"></span> <b>Tuyết Dày (Đông):</b> Tốn 2 bước</div>
+          <div><span class="leg-dot" style="background:#80DEEA;border-color:#0097A7;"></span> <b>Băng Trơn (Đông):</b> 1 bước + trượt thẳng +1 ô</div>
+          <div><span class="leg-dot" style="background:#FFD54F;border-color:#EF6C00;"></span> <b>Trạm +1/+2:</b> Rút thẻ Hỗ Trợ (1 lần/trạm)</div>
+          <div><span class="leg-dot" style="background:#A1887F;border-color:#4E342E;"></span> <b>Cầu Dài 2 bước (An toàn) · Cầu Ngắn 1 bước (Đường tắt)</b></div>
         </div>
       </div>
 
@@ -203,14 +204,14 @@
         <button id="btnZoomReset" type="button" title="Đưa về góc nhìn chuẩn">⟲</button>
       </div>
 
-      <svg id="gameBoard" viewBox="-21 -18.6 42 37.2" preserveAspectRatio="xMidYMid meet"></svg>
+      <svg id="gameBoard" viewBox="-23 -20.5 46 41" preserveAspectRatio="xMidYMid meet"></svg>
     </section>
 
     <aside class="sidebar">
-      <h2>🎮 Bảng Điều Khiển Lượt</h2>
+      <h2>🎮 Bảng Điều Khiển Lượt (3 Bước)</h2>
       <div id="actionPanel" class="card">Hãy bấm <strong>Tạo phòng</strong> hoặc nhập <strong>Mã phòng</strong> ở trên cùng để bắt đầu.</div>
 
-      <h2>🃏 Thẻ Hỗ Trợ Trên Tay (Tối đa 4)</h2>
+      <h2>🂠 Tuyệt Mật & Thẻ Hỗ Trợ (Tối đa 4)</h2>
       <div id="handPanel" class="card"><small>Chưa vào phòng.</small></div>
 
       <h2>📜 Nhật Ký Ván Đấu</h2>
@@ -227,10 +228,23 @@
   <div id="guideModal" class="modal" style="display:none;">
     <div class="modal-content">
       <div class="modal-header">
-        <h3>📖 Bảng Tra Cứu Nhanh 12 Con Giáp (v3.1)</h3>
+        <h3>📖 Sổ Luật Tinh Gọn & 12 Thiên Phú (v4.0)</h3>
         <button id="btnCloseGuide" class="btn-muted">Đóng ✕</button>
       </div>
       <div id="guideBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="bluffModal" class="modal" style="display:none;">
+    <div class="modal-content target-modal-content">
+      <div class="modal-header">
+        <h3>🎭 Hô Chiêu Tuyệt Mật (Bluff)</h3>
+        <button id="btnCancelBluffModal" class="btn-muted">Hủy ✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="bluffModalSubtitle" class="target-modal-sub"></p>
+        <div id="bluffModalList" class="target-modal-list"></div>
+      </div>
     </div>
   </div>
 

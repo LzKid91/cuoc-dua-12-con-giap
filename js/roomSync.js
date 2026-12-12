@@ -40,15 +40,9 @@ function makePlayerObj(id, name, zodiac, color, isBot = false) {
     isBot,
     hexId: null,
     hp: 3,
-    cooldownTD: 0,
-    cooldownHidden: 0,
-    hiddenUses: 0,
-    hiddenRevealed: false,
-    revealedVariant: null,
-    savedSkill: null,
     handCount: 0,
+    hasSecret: true,
     claimedStations: [],
-    pendingSelf: [],
     statusFlags: {}
   };
 }
@@ -59,21 +53,19 @@ export function createFreshTurnObj(playerId) {
     phase: 'STEP1_ROLL',
     dice: [],
     clockIndices: [],
+    moveIndex: 0,
     clockSum: 0,
     moveSum: 0,
     bonusMp: 0,
-    doubleMp: false,
+    combatBonusTurn: 0,
     flatCostOne: false,
-    ignoreThuLock: false,
     ignoreLava: false,
     ignoreTraps: false,
-    bendedClock: false,
     cardsUsed: 0,
-    rerolledFree: false,
-    linhKhiPending: false,
     pendingLava: null,
     movedHexesCount: 0,
-    combatTargets: []
+    combatTargets: [],
+    bridgeBlockers: []
   };
 }
 
@@ -85,29 +77,27 @@ export async function createRoom(playerName) {
   const initialPublic = {
     hostId: playerId,
     status: 'lobby', // lobby | draft | playing | finished
-    clockHour: 3,
+    mapVersion: '4.0',
+    clockHour: 12,
     round: 1,
-    direction: 1, // 1: thuận, -1: ngược
-    reverseUntilPlayerId: null,
-    reverseRoundsLeft: 0,
-    blizzardRoundsLeft: 0,
+    direction: 1, // 1: thuận ↻, -1: ngược ↺
     roundEventTriggered: false,
     turnsInRound: 0,
-    lastThienZodiac: null,
     turnOrder: [],
     currentTurnIdx: 0,
     draftOrder: [],
     draftIdx: 0,
     supportDeck: [],
     supportDiscard: [],
+    secretDeck: [],
     eventDeck: [],
     traps: [],
     lastEvent: null,
     winnerId: null,
     turn: null,
     combat: null,
-    callout: null,
-    logs: ['Phòng đã được tạo. Chọn biến thể Ẩn A/B rồi bấm Bắt đầu ván đấu!'],
+    bluff: null,
+    logs: ['Phòng v4.0 đã tạo! Xem Thiên Phú Con Giáp rồi bấm Bắt đầu ván đấu!'],
     players: {
       [playerId]: makePlayerObj(playerId, playerName || 'Chủ phòng', zodiac, PAWN_COLORS[0], false)
     }
@@ -115,9 +105,10 @@ export async function createRoom(playerName) {
 
   await set(ref(db, `rooms/${roomCode}/public`), initialPublic);
   await set(ref(db, `rooms/${roomCode}/private/${playerId}`), {
-    hiddenChoice: 'A',
-    hand: [],
-    peekedSecrets: []
+    secretCard: null,
+    secretOptions: [],
+    secretLocked: false,
+    hand: []
   });
 
   return { roomCode, playerId };
@@ -146,9 +137,10 @@ export async function joinRoom(roomCode, playerName) {
 
     await set(ref(db, `rooms/${code}/public/players/${playerId}`), pObj);
     await set(ref(db, `rooms/${code}/private/${playerId}`), {
-      hiddenChoice: 'A',
-      hand: [],
-      peekedSecrets: []
+      secretCard: null,
+      secretOptions: [],
+      secretLocked: false,
+      hand: []
     });
   }
 
@@ -173,9 +165,10 @@ export async function addBotToRoom(roomCode) {
 
   await set(ref(db, `rooms/${roomCode}/public/players/${botId}`), botObj);
   await set(ref(db, `rooms/${roomCode}/private/${botId}`), {
-    hiddenChoice: Math.random() < 0.5 ? 'A' : 'B',
-    hand: [],
-    peekedSecrets: []
+    secretCard: null,
+    secretOptions: [],
+    secretLocked: true,
+    hand: []
   });
 }
 
@@ -185,6 +178,7 @@ export function normalizePublicState(state) {
   state.draftOrder = toArray(state.draftOrder);
   state.supportDeck = toArray(state.supportDeck);
   state.supportDiscard = toArray(state.supportDiscard);
+  state.secretDeck = toArray(state.secretDeck);
   state.eventDeck = toArray(state.eventDeck);
   state.traps = toArray(state.traps);
   state.logs = toArray(state.logs);
@@ -192,21 +186,22 @@ export function normalizePublicState(state) {
     state.turn.dice = toArray(state.turn.dice);
     state.turn.clockIndices = toArray(state.turn.clockIndices);
     state.turn.combatTargets = toArray(state.turn.combatTargets);
+    state.turn.bridgeBlockers = toArray(state.turn.bridgeBlockers);
     state.turn.bonusMp = state.turn.bonusMp || 0;
     state.turn.moveSum = state.turn.moveSum || 0;
+    state.turn.combatBonusTurn = state.turn.combatBonusTurn || 0;
     if (state.turn.pendingLava) {
       state.turn.pendingLava.remainingPath = toArray(state.turn.pendingLava.remainingPath);
     }
   }
-  if (state.combat && state.combat.participants) {
-    state.combat.participants = toArray(state.combat.participants);
+  if (state.bluff) {
+    state.bluff.passedBy = toArray(state.bluff.passedBy);
   }
   if (state.players) {
     for (const pid of Object.keys(state.players)) {
       const p = state.players[pid];
       if (p) {
         p.claimedStations = toArray(p.claimedStations);
-        p.pendingSelf = toArray(p.pendingSelf);
         p.statusFlags = p.statusFlags || {};
       }
     }
@@ -217,8 +212,7 @@ export function normalizePublicState(state) {
 export function subscribePublic(roomCode, onChange) {
   return onValue(ref(db, `rooms/${roomCode}/public`), (snap) => {
     if (snap.exists()) {
-      const raw = snap.val();
-      onChange(normalizePublicState(raw));
+      onChange(normalizePublicState(snap.val()));
     }
   });
 }
@@ -231,22 +225,21 @@ export function subscribePrivate(roomCode, playerId, onChange) {
 
 export async function getPrivateData(roomCode, playerId) {
   const snap = await get(ref(db, `rooms/${roomCode}/private/${playerId}`));
-  return snap.exists() ? snap.val() : { hiddenChoice: 'A', hand: [] };
+  return snap.exists()
+    ? snap.val()
+    : { secretCard: null, secretOptions: [], secretLocked: false, hand: [] };
 }
 
 export async function savePublicState(roomCode, newState) {
   await set(ref(db, `rooms/${roomCode}/public`), newState);
 }
 
-// Subscribe to Realtime Database's connection monitor.
 export function subscribeConnection(onChange) {
   return onValue(ref(db, '.info/connected'), (snap) => {
     onChange(snap.val() === true);
   });
 }
 
-// Write only the specified public-state fields instead of replacing the
-// entire room state during a simple turn transition.
 export async function savePublicStatePatch(roomCode, patch) {
   await update(ref(db, `rooms/${roomCode}/public`), patch);
 }
@@ -255,8 +248,14 @@ export async function savePrivateData(roomCode, playerId, data) {
   await set(ref(db, `rooms/${roomCode}/private/${playerId}`), data);
 }
 
-export async function setHiddenChoice(roomCode, playerId, choice) {
-  await update(ref(db, `rooms/${roomCode}/private/${playerId}`), { hiddenChoice: choice });
+export async function selectSecretCardOption(roomCode, playerId, cardId) {
+  const priv = await getPrivateData(roomCode, playerId);
+  const opts = toArray(priv.secretOptions);
+  if (priv.secretLocked || !opts.includes(cardId)) return;
+  await update(ref(db, `rooms/${roomCode}/private/${playerId}`), {
+    secretCard: cardId,
+    secretLocked: true
+  });
 }
 
 export async function leaveRoom(roomCode, playerId) {
@@ -302,23 +301,13 @@ export async function leaveRoom(roomCode, playerId) {
       if (removedTurnIdx !== -1 && removedTurnIdx < newTurnIdx) {
         newTurnIdx -= 1;
       }
-      if (newTurnOrder.length > 0) {
-        newTurnIdx = ((newTurnIdx % newTurnOrder.length) + newTurnOrder.length) % newTurnOrder.length;
-      } else {
-        newTurnIdx = 0;
-      }
+      newTurnIdx = newTurnOrder.length > 0
+        ? ((newTurnIdx % newTurnOrder.length) + newTurnOrder.length) % newTurnOrder.length
+        : 0;
       updates[`rooms/${roomCode}/public/currentTurnIdx`] = newTurnIdx;
 
-      if (pub.reverseUntilPlayerId === playerId) {
-        updates[`rooms/${roomCode}/public/reverseUntilPlayerId`] = null;
-        updates[`rooms/${roomCode}/public/direction`] = 1;
-      }
-
-      if (pub.pendingSkillChoice?.playerId === playerId) {
-        updates[`rooms/${roomCode}/public/pendingSkillChoice`] = null;
-      }
-      if (pub.callout?.ownerId === playerId) {
-        updates[`rooms/${roomCode}/public/callout`] = null;
+      if (pub.bluff?.ownerId === playerId) {
+        updates[`rooms/${roomCode}/public/bluff`] = null;
       }
 
       if (pub.status === 'draft') {
@@ -340,9 +329,7 @@ export async function leaveRoom(roomCode, playerId) {
       } else if (pub.status === 'playing' && newTurnOrder.length > 0) {
         const combat = pub.combat;
         const combatInvolvesLeaver = combat && (
-          combat.attackerId === playerId
-          || combat.defenderId === playerId
-          || toArray(combat.participants).includes(playerId)
+          combat.attackerId === playerId || combat.defenderId === playerId
         );
         if (combatInvolvesLeaver || pub.turn?.playerId === playerId) {
           updates[`rooms/${roomCode}/public/combat`] = null;
