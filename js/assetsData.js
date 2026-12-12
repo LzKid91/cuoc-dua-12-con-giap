@@ -4,13 +4,13 @@ export const ZODIAC_IMG = {
   'Dần':  'assets/zodiac/dan.webp',
   'Mão':  'assets/zodiac/mao.webp',
   'Thìn': 'assets/zodiac/thin.webp',
-  'Tỵ':   null,
+  'Tỵ':   'assets/zodiac/ty_ran.webp',
   'Ngọ':  'assets/zodiac/ngo.webp',
   'Mùi':  'assets/zodiac/mui.webp',
   'Thân': 'assets/zodiac/than.webp',
-  'Dậu':  null,
-  'Tuất': null,
-  'Hợi':  null
+  'Dậu':  'assets/zodiac/dau.webp',
+  'Tuất': 'assets/zodiac/tuat.webp',
+  'Hợi':  'assets/zodiac/hoi.webp'
 };
 
 export const BOARD_IMG = {
