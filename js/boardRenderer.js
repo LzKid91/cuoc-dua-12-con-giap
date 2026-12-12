@@ -1,4 +1,5 @@
 import { TERRAIN_META, ZODIACS } from './mapData.js';
+import { ZODIAC_IMG, BOARD_IMG } from './assetsData.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -130,6 +131,27 @@ export class BoardRenderer {
     gradNight.appendChild(el('stop', { offset: '100%', 'stop-color': '#151C30' }));
     defs.appendChild(gradNight);
 
+    // ClipPaths cho 4 lục địa mùa, Vực Thời Gian & Quân cờ tròn
+    const plateClips = [
+      { id: 'clip-XUAN', cx: -11.5, cy: 9.0 },
+      { id: 'clip-HA', cx: -11.5, cy: -9.0 },
+      { id: 'clip-THU', cx: 11.5, cy: -9.0 },
+      { id: 'clip-DONG', cx: 11.5, cy: 9.0 }
+    ];
+    for (const pc of plateClips) {
+      const cp = el('clipPath', { id: pc.id });
+      cp.appendChild(el('polygon', { points: continentPoints(pc.cx, pc.cy, 7.82) }));
+      defs.appendChild(cp);
+    }
+
+    const cpAbyss = el('clipPath', { id: 'clip-abyss' });
+    cpAbyss.appendChild(el('ellipse', { cx: 0, cy: 8.6, rx: 4.8, ry: 2.2 }));
+    defs.appendChild(cpAbyss);
+
+    const cpPawn = el('clipPath', { id: 'clip-pawn' });
+    cpPawn.appendChild(el('circle', { cx: 0, cy: 0, r: 0.56 }));
+    defs.appendChild(cpPawn);
+
     this.svg.appendChild(defs);
   }
 
@@ -143,9 +165,22 @@ export class BoardRenderer {
     ];
 
     for (const p of plates) {
+      const bgImg = BOARD_IMG[p.label];
       g.appendChild(el('polygon', {
         points: continentPoints(p.cx, p.cy, 7.82),
-        fill: p.fill,
+        fill: p.fill
+      }));
+      if (bgImg) {
+        g.appendChild(el('image', {
+          href: bgImg,
+          x: p.cx - 8.1, y: p.cy - 8.1, width: 16.2, height: 16.2,
+          preserveAspectRatio: 'xMidYMid slice',
+          'clip-path': `url(#clip-${p.label})`
+        }));
+      }
+      g.appendChild(el('polygon', {
+        points: continentPoints(p.cx, p.cy, 7.82),
+        fill: 'none',
         stroke: p.stroke,
         'stroke-width': '0.34',
         'stroke-linejoin': 'round'
@@ -268,12 +303,16 @@ export class BoardRenderer {
       const meta = TERRAIN_META[node.terrain];
       const g = el('g', { class: 'hex-cell', 'data-id': node.id });
       const isBridge = node.season === 'BRIDGE';
+      const isPlain = ['xuan_plain', 'ha_plain', 'thu_plain', 'dong_plain'].includes(node.terrain);
+      const hasSeasonImg = isPlain && !!BOARD_IMG[node.season];
 
       // Hình đa giác lục giác
       const poly = el('polygon', {
         points: hexPoints(node.x, node.y, isBridge ? 0.82 : 0.94),
         fill: isBridge ? 'rgba(255,255,255,0.01)' : meta.fill,
+        'fill-opacity': hasSeasonImg ? '0.28' : '1',
         stroke: isBridge ? 'rgba(0,0,0,0.08)' : meta.stroke,
+        'stroke-opacity': hasSeasonImg ? '0.72' : '1',
         'stroke-width': isBridge ? 0.05 : 0.08
       });
       g.appendChild(poly);
@@ -310,7 +349,7 @@ export class BoardRenderer {
     if (t === 'start') {
       g.appendChild(el('polygon', {
         points: `${x},${y - 0.48} ${x + 0.42},${y + 0.26} ${x - 0.42},${y + 0.26}`,
-        fill: '#FFC107', stroke: '#E65100', 'stroke-width': 0.07
+        fill: '#FFC107', stroke: '#E65100', 'stroke-width': 0.07, 'pointer-events': 'none'
       }));
       g.appendChild(el('text', {
         x: x, y: y + 0.17, 'text-anchor': 'middle',
@@ -321,10 +360,10 @@ export class BoardRenderer {
 
     // 2. Ô Đích Thiên Đình (Ngôi đền hoàng kim / ★)
     if (t === 'finish') {
-      g.appendChild(el('circle', { cx: x, cy: y, r: 0.74, fill: '#FFC107', stroke: '#B8860B', 'stroke-width': 0.11 }));
+      g.appendChild(el('circle', { cx: x, cy: y, r: 0.74, fill: '#FFC107', stroke: '#B8860B', 'stroke-width': 0.11, 'pointer-events': 'none' }));
       g.appendChild(el('polygon', {
         points: `${x},${y - 0.52} ${x + 0.48},${y + 0.30} ${x - 0.48},${y + 0.30}`,
-        fill: '#D32F2F', stroke: '#B71C1C', 'stroke-width': 0.07
+        fill: '#D32F2F', stroke: '#B71C1C', 'stroke-width': 0.07, 'pointer-events': 'none'
       }));
       g.appendChild(el('text', {
         x: x, y: y + 0.20, 'text-anchor': 'middle',
@@ -344,7 +383,7 @@ export class BoardRenderer {
 
     // 4. Ô Lửa Mùa Hạ (▲ / ngọn lửa)
     if (t === 'lava') {
-      g.appendChild(el('circle', { cx: x, cy: y, r: 0.56, fill: '#E64A19', stroke: '#BF360C', 'stroke-width': 0.07 }));
+      g.appendChild(el('circle', { cx: x, cy: y, r: 0.56, fill: '#E64A19', stroke: '#BF360C', 'stroke-width': 0.07, 'pointer-events': 'none' }));
       g.appendChild(el('path', {
         d: `M ${x},${y - 0.40} Q ${x + 0.32},${y + 0.02} ${x + 0.18},${y + 0.26} Q ${x},${y + 0.40} ${x - 0.18},${y + 0.26} Q ${x - 0.32},${y + 0.02} ${x},${y - 0.40}`,
         fill: '#FFEB3B', stroke: '#FF9800', 'stroke-width': 0.06, 'pointer-events': 'none'
@@ -355,7 +394,7 @@ export class BoardRenderer {
 
     // 5. Rừng Phong Mùa Thu (Hoa phong sao 8 cánh)
     if (t === 'forest') {
-      g.appendChild(el('circle', { cx: x, cy: y, r: 0.56, fill: '#7A3816', stroke: '#5D280C', 'stroke-width': 0.07 }));
+      g.appendChild(el('circle', { cx: x, cy: y, r: 0.56, fill: '#7A3816', stroke: '#5D280C', 'stroke-width': 0.07, 'pointer-events': 'none' }));
       g.appendChild(el('path', {
         d: `M ${x},${y - 0.36} L ${x + 0.09},${y - 0.09} L ${x + 0.36},${y} L ${x + 0.09},${y + 0.09} L ${x},${y + 0.36} L ${x - 0.09},${y + 0.09} L ${x - 0.36},${y} L ${x - 0.09},${y - 0.09} Z`,
         fill: '#F5B041', stroke: '#D68910', 'stroke-width': 0.05, 'pointer-events': 'none'
@@ -387,7 +426,7 @@ export class BoardRenderer {
       const isBig = t === 'station_big';
       g.appendChild(el('circle', {
         cx: x, cy: y, r: isBig ? 0.58 : 0.48,
-        fill: '#FFC107', stroke: '#E65100', 'stroke-width': 0.09
+        fill: '#FFC107', stroke: '#E65100', 'stroke-width': 0.09, 'pointer-events': 'none'
       }));
       g.appendChild(el('text', {
         x: x, y: y + 0.15, 'text-anchor': 'middle',
@@ -410,7 +449,23 @@ export class BoardRenderer {
     // Hố sâu Vực Thời Gian hình oval (khoảng trống 9.14 nên rx=4.8 vừa vặn cực đẹp)
     g.appendChild(el('ellipse', {
       cx, cy, rx: 4.8, ry: 2.2,
-      fill: 'url(#gradAbyss)', stroke: '#3F51B5', 'stroke-width': 0.14
+      fill: 'url(#gradAbyss)'
+    }));
+    if (BOARD_IMG.ABYSS) {
+      g.appendChild(el('image', {
+        href: BOARD_IMG.ABYSS,
+        x: -5.2, y: 6.1, width: 10.4, height: 5.0,
+        preserveAspectRatio: 'xMidYMid slice',
+        'clip-path': 'url(#clip-abyss)'
+      }));
+      g.appendChild(el('ellipse', {
+        cx, cy, rx: 4.8, ry: 2.2,
+        fill: 'rgba(10, 8, 28, 0.32)'
+      }));
+    }
+    g.appendChild(el('ellipse', {
+      cx, cy, rx: 4.8, ry: 2.2,
+      fill: 'none', stroke: '#3F51B5', 'stroke-width': 0.14
     }));
 
     // Sao lấp lánh trong hố
@@ -630,10 +685,17 @@ export class BoardRenderer {
           fill: '#FFFFFF', stroke: 'rgba(0,0,0,0.1)', 'stroke-width': 0.05
         }));
 
-        g.appendChild(el('text', {
-          x: circleX, y: circleY + 0.17, 'text-anchor': 'middle',
-          fill: '#212121', 'font-size': '0.48', 'font-weight': '900'
-        }, ZODIAC_EMOJIS[zName] || zName.substring(0, 1)));
+        if (ZODIAC_IMG[zName]) {
+          g.appendChild(el('image', {
+            href: ZODIAC_IMG[zName],
+            x: circleX - 0.48, y: circleY - 0.48, width: 0.96, height: 0.96
+          }));
+        } else {
+          g.appendChild(el('text', {
+            x: circleX, y: circleY + 0.17, 'text-anchor': 'middle',
+            fill: '#212121', 'font-size': '0.48', 'font-weight': '900'
+          }, ZODIAC_EMOJIS[zName] || zName.substring(0, 1)));
+        }
 
         g.appendChild(el('text', {
           x: circleX, y: c.y + 2.04, 'text-anchor': 'middle',
@@ -790,40 +852,69 @@ export class BoardRenderer {
         if (!g) {
           g = el('g', { class: 'pawn-node', 'data-pid': p.id });
           const halo = el('circle', {
-            class: 'pawn-halo', cx: 0, cy: 0, r: 0.82,
+            class: 'pawn-halo', cx: 0, cy: 0, r: 0.84,
             fill: 'none', stroke: '#FFD600', 'stroke-width': 0.18,
             style: 'display:none;'
           });
           const shadow = el('circle', {
-            cx: 0, cy: 0.06, r: 0.58,
-            fill: 'rgba(0,0,0,0.25)'
+            cx: 0, cy: 0.06, r: 0.60,
+            fill: 'rgba(0,0,0,0.28)'
           });
-          const body = el('circle', {
-            class: 'pawn-body', cx: 0, cy: 0, r: 0.58,
-            fill: p.color || '#D32F2F', stroke: '#FFFFFF', 'stroke-width': 0.14
-          });
-          const emoji = el('text', {
-            class: 'pawn-emoji', x: 0, y: 0.02, 'text-anchor': 'middle',
-            'font-size': '0.46'
-          }, ZODIAC_EMOJIS[p.zodiac] || '🐾');
-          const label = el('text', {
-            class: 'pawn-label', x: 0, y: 0.39, 'text-anchor': 'middle',
-            fill: '#FFFFFF', 'font-size': '0.23', 'font-weight': '900'
-          }, (p.zodiac || 'P').toUpperCase());
 
           g.appendChild(halo);
           g.appendChild(shadow);
-          g.appendChild(body);
-          g.appendChild(emoji);
-          g.appendChild(label);
+
+          const zImg = ZODIAC_IMG[p.zodiac];
+          if (zImg) {
+            g.appendChild(el('image', {
+              href: zImg,
+              x: -0.56, y: -0.56, width: 1.12, height: 1.12,
+              'clip-path': 'url(#clip-pawn)'
+            }));
+            g.appendChild(el('circle', {
+              class: 'pawn-body-ring', cx: 0, cy: 0, r: 0.58,
+              fill: 'none', stroke: p.color || '#D32F2F', 'stroke-width': 0.14
+            }));
+            g.appendChild(el('circle', {
+              cx: 0, cy: 0, r: 0.64,
+              fill: 'none', stroke: '#FFFFFF', 'stroke-width': 0.05
+            }));
+            g.appendChild(el('rect', {
+              x: -0.44, y: 0.30, width: 0.88, height: 0.30, rx: 0.14,
+              fill: 'rgba(18, 14, 24, 0.90)', stroke: '#FFD54F', 'stroke-width': 0.035
+            }));
+            g.appendChild(el('text', {
+              class: 'pawn-label', x: 0, y: 0.52, 'text-anchor': 'middle',
+              fill: '#FFF8E1', 'font-size': '0.22', 'font-weight': '900'
+            }, (p.zodiac || 'P').toUpperCase()));
+          } else {
+            const body = el('circle', {
+              class: 'pawn-body', cx: 0, cy: 0, r: 0.58,
+              fill: p.color || '#D32F2F', stroke: '#FFFFFF', 'stroke-width': 0.14
+            });
+            const emoji = el('text', {
+              class: 'pawn-emoji', x: 0, y: 0.02, 'text-anchor': 'middle',
+              'font-size': '0.46'
+            }, ZODIAC_EMOJIS[p.zodiac] || '🐾');
+            const label = el('text', {
+              class: 'pawn-label', x: 0, y: 0.39, 'text-anchor': 'middle',
+              fill: '#FFFFFF', 'font-size': '0.23', 'font-weight': '900'
+            }, (p.zodiac || 'P').toUpperCase());
+            g.appendChild(body);
+            g.appendChild(emoji);
+            g.appendChild(label);
+          }
+
           this.pawnLayer.appendChild(g);
           this.pawnNodes[p.id] = g;
         }
 
         const haloEl = g.querySelector('.pawn-halo');
         const bodyEl = g.querySelector('.pawn-body');
+        const ringEl = g.querySelector('.pawn-body-ring');
         if (haloEl) haloEl.style.display = isActive ? '' : 'none';
         if (bodyEl) bodyEl.setAttribute('fill', p.color || '#D32F2F');
+        if (ringEl) ringEl.setAttribute('stroke', p.color || '#D32F2F');
         g.style.transform = `translate(${tx.toFixed(3)}px, ${ty.toFixed(3)}px)`;
       });
     }

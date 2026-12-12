@@ -581,6 +581,178 @@ button:hover { filter: brightness(0.92); }
 .target-main small { color: #6d4c41; font-weight: 500; font-size: 0.74rem; }
 .target-go { font-weight: 800; color: #d84315; font-size: 0.78rem; }
 
+/* ============================================================
+   STAGE 2.5: ARTWORK AVATARS, CARD THUMBNAILS & WELCOME ORBIT
+   ============================================================ */
+.avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
+.my-zodiac-avatar {
+  overflow: hidden;
+  padding: 2px;
+}
+.slot-avatar {
+  overflow: hidden;
+  padding: 1px;
+}
+.dot-avatar-img {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+.zodiac-node.has-art {
+  width: 52px;
+  height: 52px;
+  padding: 2px;
+  border: 1.5px solid rgba(251, 191, 36, 0.7);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.25);
+  overflow: visible;
+}
+.orbit-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+.orbit-label {
+  position: absolute;
+  bottom: -9px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(14, 16, 32, 0.92);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  font-size: 0.62rem;
+  font-weight: 800;
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.player-row-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.player-mini-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid #d4af37;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: #2c1e16;
+  font-size: 0.92rem;
+}
+
+.hand-card-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.hand-card-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1.5px solid #c5b49e;
+  background: #1b1726;
+}
+.card-thumb-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.35rem;
+  background: radial-gradient(circle at 35% 30%, #2c2540 0%, #14111d 100%);
+  border-color: #d4af37;
+  color: #fde68a;
+}
+.lava-card-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: cover;
+  vertical-align: middle;
+  margin-right: 4px;
+}
+
+.callout-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.callout-owner-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #ffd600;
+  background: #2b0f4e;
+}
+
+.guide-item-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.guide-item-head h4 {
+  margin-bottom: 0;
+}
+.guide-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1.5px solid #d4af37;
+  background: #2c1e16;
+  font-size: 1.4rem;
+}
+
+.banner-win.has-victory-art {
+  background-size: cover;
+  background-position: center;
+  color: #fff8e1;
+  padding: 16px 12px;
+}
+.winner-portrait {
+  width: 54px;
+  height: 54px;
+  margin: 0 auto 8px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid #ffd54f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #2c1e16;
+  font-size: 1.8rem;
+}
+
 /* Giao diện Bước 5 Di chuyển tối ưu */
 .step5-banner {
   background: linear-gradient(135deg, #e8f5e9 0%, #c8e6c9 100%);

@@ -24,6 +24,7 @@ import {
   playMoveStep, playCardPlay, playSkillTrigger, playCombatStart,
   playCallOut, playVictory
 } from './soundFx.js';
+import { ZODIAC_IMG, BOARD_IMG, CARD_IMG, CARD_FALLBACK_EMOJI } from './assetsData.js';
 import { initStarfield } from './starfield.js';
 
 const graph = buildBoardGraph();
@@ -208,6 +209,23 @@ const SEASON_NAMES = {
   DONG: 'Mùa Đông'
 };
 
+function renderZodiacAvatarHtml(zodiac, imgClass = 'avatar-img') {
+  const src = ZODIAC_IMG[zodiac];
+  if (src) {
+    return `<img class="${imgClass}" src="${src}" alt="${escapeHtml(zodiac)}" />`;
+  }
+  return `<span>${ZODIAC_EMOJIS[zodiac] || '🐾'}</span>`;
+}
+
+function renderCardThumbHtml(cardId, thumbClass = 'hand-card-thumb') {
+  const src = CARD_IMG[cardId];
+  const name = SUPPORT_CARD_DEFS[cardId]?.name || cardId;
+  if (src) {
+    return `<img class="${thumbClass}" src="${src}" alt="${escapeHtml(name)}" />`;
+  }
+  return `<span class="${thumbClass} card-thumb-fallback" aria-hidden="true">${CARD_FALLBACK_EMOJI[cardId] || '🃏'}</span>`;
+}
+
 function showToast(message) {
   const toast = $('toastNotification');
   if (!toast) return;
@@ -289,7 +307,7 @@ function renderWaitingRoom(state) {
       myCardEl.innerHTML = `
         <div class="my-zodiac-header">
           <div class="my-zodiac-avatar" style="background:${me.color}; box-shadow: 0 0 24px ${me.color}88;">
-            ${emoji}
+            ${renderZodiacAvatarHtml(me.zodiac)}
           </div>
           <div class="my-zodiac-title">
             <div class="my-zodiac-label">LINH THÚ ĐẠI DIỆN</div>
@@ -367,10 +385,9 @@ function renderWaitingRoom(state) {
     let dotsHtml = `<div class="zodiac-dots-tracker">`;
     ORDER_12.forEach((z) => {
       const isTaken = takenZodiacs.has(z);
-      const emoji = ZODIAC_EMOJIS[z] || '🐾';
       dotsHtml += `
         <div class="zodiac-dot-pill ${isTaken ? 'is-active' : ''}" title="${z}: ${isTaken ? 'Đã có người nhận' : 'Còn trống'}">
-          <span class="dot-emoji">${emoji}</span>
+          <span class="dot-emoji">${renderZodiacAvatarHtml(z, 'dot-avatar-img')}</span>
           <span class="dot-name">${z}</span>
         </div>
       `;
@@ -382,11 +399,10 @@ function renderWaitingRoom(state) {
     playerList.forEach((p) => {
       const isMe = p.id === myPlayerId;
       const isPlayerHost = p.id === state.hostId;
-      const emoji = ZODIAC_EMOJIS[p.zodiac] || '🐾';
       playersHtml += `
         <div class="slot-card ${isMe ? 'is-me' : ''}">
           <div class="slot-avatar" style="background:${p.color}; box-shadow: 0 0 14px ${p.color}88;">
-            ${emoji}
+            ${renderZodiacAvatarHtml(p.zodiac)}
             <span class="status-pulse-dot" title="Sẵn sàng"></span>
           </div>
           <div class="slot-info">
@@ -661,9 +677,12 @@ function renderPlayerList() {
     const hiddenTag = p.hiddenRevealed ? `Ẩn ${p.revealedVariant}` : 'Ẩn: ?';
     return `
       <div class="player-row ${isTurn ? 'active-turn' : ''}">
-        <div>
-          <strong style="color:${p.color}">#${idx + 1} ${p.zodiac}</strong> ${escapeHtml(p.name)} ${isMe ? '<b>(Bạn)</b>' : ''} ${isTurn ? '⭐' : ''}
-          <div class="sub-meta">${cd} ${savedTag} | ${hiddenTag} | 🃏${p.handCount || 0}</div>
+        <div class="player-row-left">
+          <span class="player-mini-avatar" style="border-color:${p.color};">${renderZodiacAvatarHtml(p.zodiac)}</span>
+          <div>
+            <strong style="color:${p.color}">#${idx + 1} ${p.zodiac}</strong> ${escapeHtml(p.name)} ${isMe ? '<b>(Bạn)</b>' : ''} ${isTurn ? '⭐' : ''}
+            <div class="sub-meta">${cd} ${savedTag} | ${hiddenTag} | 🃏${p.handCount || 0}</div>
+          </div>
         </div>
         <div class="right-meta">
           <span>❤️${p.hp}</span><br/>
@@ -686,7 +705,10 @@ function renderActionPanel() {
   if (pubState.status === 'finished') {
     const w = players[pubState.winnerId];
     panel.innerHTML = `
-      <div class="banner-win">🏆 <strong>${w?.zodiac} (${escapeHtml(w?.name)})</strong> ĐÃ CHẠM TỚI THIÊN ĐÌNH VÀ CHIẾN THẮNG!</div>
+      <div class="banner-win ${BOARD_IMG.VICTORY ? 'has-victory-art' : ''}" ${BOARD_IMG.VICTORY ? `style="background-image:linear-gradient(rgba(28,18,6,0.55),rgba(28,18,6,0.82)),url('${BOARD_IMG.VICTORY}');"` : ''}>
+        <div class="winner-portrait">${w ? renderZodiacAvatarHtml(w.zodiac) : '🏆'}</div>
+        <div>🏆 <strong>${w?.zodiac} (${escapeHtml(w?.name)})</strong> ĐÃ CHẠM TỚI THIÊN ĐÌNH VÀ CHIẾN THẮNG!</div>
+      </div>
       ${isHost ? '<button id="btnRestartGame" class="btn-green" style="width:100%;margin-top:8px;">Chơi ván mới</button>' : ''}
     `;
     $('btnRestartGame')?.addEventListener('click', () => startGame(currentRoom, pubState));
@@ -893,7 +915,7 @@ function renderActionPanel() {
         <strong>🔥 Ô LỬA MÙA HẠ!</strong>
         <p style="margin:4px 0 8px;font-size:0.82rem;">Chọn 1 Thẻ Hỗ Trợ để bỏ qua lửa, hoặc lùi lại 1 ô để giữ thẻ:</p>
         <div class="btn-row">
-          ${hand.map((cid, idx) => `<button class="lava-drop-btn" data-idx="${idx}">🔥 Bỏ ${SUPPORT_CARD_DEFS[cid]?.name || cid}</button>`).join('')}
+          ${hand.map((cid, idx) => `<button class="lava-drop-btn" data-idx="${idx}">${renderCardThumbHtml(cid, 'lava-card-thumb')} Bỏ ${SUPPORT_CARD_DEFS[cid]?.name || cid}</button>`).join('')}
           <button id="btnLavaPushBack" class="btn-muted">↩️ Lùi lại 1 ô (giữ thẻ)</button>
         </div>
       </div>
@@ -1272,12 +1294,11 @@ function openTargetPickerModal({ title, subtitle, targets, meHexId }) {
     titleEl.textContent = title;
     subEl.textContent = subtitle || '';
     listEl.innerHTML = targets.map(t => {
-      const emoji = ZODIAC_EMOJIS[t.zodiac] || '🐾';
       const distGoal = t.hexId ? (graph.nodes[t.hexId]?.distToFinish ?? '—') : '—';
       const distMe = (meHexId && t.hexId) ? getHexDistance(graph, meHexId, t.hexId) : '—';
       return `
         <button type="button" class="target-option-btn" data-tid="${t.id}">
-          <span class="target-avatar" style="background:${t.color || '#d84315'};">${emoji}</span>
+          <span class="target-avatar" style="background:${t.color || '#d84315'};">${renderZodiacAvatarHtml(t.zodiac)}</span>
           <span class="target-main">
             <strong>${t.zodiac} · ${escapeHtml(t.name)}</strong>
             <small>❤️ ${t.hp} | 🃏 ${t.handCount || 0} thẻ | Cách bạn: ${distMe} ô | Cách Đích: ${distGoal} ô</small>
@@ -1420,9 +1441,12 @@ function renderHand() {
 
     return `
       <div class="hand-card">
-        <div>
-          <strong>${def.name}</strong> <span class="tag">${tagLabel}</span>
-          <div class="card-desc">${def.desc}</div>
+        <div class="hand-card-main">
+          ${renderCardThumbHtml(cardId, 'hand-card-thumb')}
+          <div>
+            <strong>${def.name}</strong> <span class="tag">${tagLabel}</span>
+            <div class="card-desc">${def.desc}</div>
+          </div>
         </div>
         <div class="card-actions">
           ${actionBtn}
@@ -1547,8 +1571,11 @@ function renderCalloutBanner() {
 
   box.style.display = 'block';
   box.innerHTML = `
-    <strong>👁️ ${owner.zodiac} (${escapeHtml(owner.name)}) kích hoạt Kỹ năng Ẩn!</strong>
-    <span class="callout-timer">⏱️ Còn <b id="calloutTimerText">${secsLeft}</b>s</span>
+    <div class="callout-header-row">
+      <span class="callout-owner-avatar">${renderZodiacAvatarHtml(owner.zodiac)}</span>
+      <strong>👁️ ${owner.zodiac} (${escapeHtml(owner.name)}) kích hoạt Kỹ năng Ẩn!</strong>
+      <span class="callout-timer">⏱️ Còn <b id="calloutTimerText">${secsLeft}</b>s</span>
+    </div>
     <div style="font-size:0.83rem;margin:4px 0;"><em>${zInfo.riddle}</em></div>
     <div style="font-size:0.8rem;">A: ${zInfo.hiddenA.name} | B: ${zInfo.hiddenB.name}</div>
     <div class="btn-row" style="margin-top:8px;justify-content:center;">
@@ -1616,7 +1643,10 @@ function buildGuideModal() {
     const d = ZODIAC_DATA[z];
     return `
       <div class="guide-item">
-        <h4>${z} (Giờ ${d.hours[0]}h / ${d.hours[1]}h – Đắc địa: ${d.season})</h4>
+        <div class="guide-item-head">
+          <span class="guide-avatar">${renderZodiacAvatarHtml(z)}</span>
+          <h4>${z} (Giờ ${d.hours[0]}h / ${d.hours[1]}h – Đắc địa: ${d.season})</h4>
+        </div>
         <div><b>Thiên – ${d.thien.name}</b> [${d.thien.type}]: ${d.thien.desc}</div>
         <div><b>Địa – ${d.dia.name}</b> [${d.dia.type}]: ${d.dia.desc}</div>
         <div style="color:#6a1b9a;margin-top:3px;"><b>Ẩn A – ${d.hiddenA.name}:</b> ${d.hiddenA.desc}</div>
@@ -1624,6 +1654,18 @@ function buildGuideModal() {
       </div>
     `;
   }).join('');
+}
+
+function enhanceWelcomeZodiacOrbit() {
+  document.querySelectorAll('.zodiac-nodes-ring .zodiac-node').forEach((node) => {
+    const span = node.querySelector('span');
+    const zName = span?.textContent?.trim();
+    if (!zName) return;
+    if (ZODIAC_IMG[zName]) {
+      node.classList.add('has-art');
+      node.innerHTML = `<img class="orbit-avatar-img" src="${ZODIAC_IMG[zName]}" alt="${escapeHtml(zName)}" /><span class="orbit-label">${escapeHtml(zName)}</span>`;
+    }
+  });
 }
 
 // 1. Thao tác Màn hình Chào (Welcome Screen)
@@ -1760,6 +1802,7 @@ if (savedPlayerName) {
 }
 
 buildGuideModal();
+enhanceWelcomeZodiacOrbit();
 
 // Khởi tạo hiệu ứng nền vũ trụ Thời Không cho trang đầu (Starfield Warp Speed)
 starfieldController = initStarfield('welcomeScreen', 'starfieldCanvas');
