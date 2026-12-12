@@ -49,8 +49,31 @@ function makePlayerObj(id, name, zodiac, color, isBot = false) {
     handCount: 0,
     claimedStations: [],
     pendingSelf: [],
-    gateProgress: 0,
     statusFlags: {}
+  };
+}
+
+export function createFreshTurnObj(playerId) {
+  return {
+    playerId,
+    phase: 'STEP1_ROLL',
+    dice: [],
+    clockIndices: [],
+    clockSum: 0,
+    moveSum: 0,
+    bonusMp: 0,
+    doubleMp: false,
+    flatCostOne: false,
+    ignoreThuLock: false,
+    ignoreLava: false,
+    ignoreTraps: false,
+    bendedClock: false,
+    cardsUsed: 0,
+    rerolledFree: false,
+    linhKhiPending: false,
+    pendingLava: null,
+    movedHexesCount: 0,
+    combatTargets: []
   };
 }
 
@@ -93,7 +116,8 @@ export async function createRoom(playerName) {
   await set(ref(db, `rooms/${roomCode}/public`), initialPublic);
   await set(ref(db, `rooms/${roomCode}/private/${playerId}`), {
     hiddenChoice: 'A',
-    hand: []
+    hand: [],
+    peekedSecrets: []
   });
 
   return { roomCode, playerId };
@@ -123,7 +147,8 @@ export async function joinRoom(roomCode, playerName) {
     await set(ref(db, `rooms/${code}/public/players/${playerId}`), pObj);
     await set(ref(db, `rooms/${code}/private/${playerId}`), {
       hiddenChoice: 'A',
-      hand: []
+      hand: [],
+      peekedSecrets: []
     });
   }
 
@@ -149,7 +174,8 @@ export async function addBotToRoom(roomCode) {
   await set(ref(db, `rooms/${roomCode}/public/players/${botId}`), botObj);
   await set(ref(db, `rooms/${roomCode}/private/${botId}`), {
     hiddenChoice: Math.random() < 0.5 ? 'A' : 'B',
-    hand: []
+    hand: [],
+    peekedSecrets: []
   });
 }
 
@@ -168,6 +194,12 @@ export function normalizePublicState(state) {
     state.turn.combatTargets = toArray(state.turn.combatTargets);
     state.turn.bonusMp = state.turn.bonusMp || 0;
     state.turn.moveSum = state.turn.moveSum || 0;
+    if (state.turn.pendingLava) {
+      state.turn.pendingLava.remainingPath = toArray(state.turn.pendingLava.remainingPath);
+    }
+  }
+  if (state.combat && state.combat.participants) {
+    state.combat.participants = toArray(state.combat.participants);
   }
   if (state.players) {
     for (const pid of Object.keys(state.players)) {
@@ -175,9 +207,6 @@ export function normalizePublicState(state) {
       if (p) {
         p.claimedStations = toArray(p.claimedStations);
         p.pendingSelf = toArray(p.pendingSelf);
-        // Phòng cũ chưa có checkpoint được xem như đã qua cổng; ván v3.1 mới bắt đầu 0/12.
-        if (!Number.isInteger(p.gateProgress)) p.gateProgress = state.mapVersion === '3.1' ? 0 : 12;
-        p.gateProgress = Math.max(0, Math.min(12, p.gateProgress));
         p.statusFlags = p.statusFlags || {};
       }
     }
@@ -234,24 +263,95 @@ export async function leaveRoom(roomCode, playerId) {
   if (!roomCode || !playerId) return;
   try {
     const snap = await get(ref(db, `rooms/${roomCode}/public`));
-    if (snap.exists()) {
-      const pub = snap.val();
-      const players = pub.players || {};
-      delete players[playerId];
-      const remainingIds = Object.keys(players);
-      if (remainingIds.length === 0) {
-        await set(ref(db, `rooms/${roomCode}`), null);
+    if (!snap.exists()) return;
+    const pub = normalizePublicState(snap.val());
+    const players = pub.players || {};
+    const leaver = players[playerId];
+    delete players[playerId];
+
+    const remainingIds = Object.keys(players);
+    if (remainingIds.length === 0) {
+      await set(ref(db, `rooms/${roomCode}`), null);
+      return;
+    }
+
+    const updates = {
+      [`rooms/${roomCode}/public/players/${playerId}`]: null,
+      [`rooms/${roomCode}/private/${playerId}`]: null
+    };
+
+    if (pub.hostId === playerId) {
+      const humanHost = remainingIds.find(id => !players[id]?.isBot);
+      updates[`rooms/${roomCode}/public/hostId`] = humanHost || remainingIds[0];
+    }
+
+    if (leaver) {
+      const logs = [...toArray(pub.logs)];
+      logs.unshift(`🚪 ${leaver.zodiac} (${leaver.name}) đã rời phòng.`);
+      if (logs.length > 35) logs.length = 35;
+      updates[`rooms/${roomCode}/public/logs`] = logs;
+    }
+
+    if (pub.status === 'draft' || pub.status === 'playing') {
+      const oldTurnOrder = toArray(pub.turnOrder);
+      const removedTurnIdx = oldTurnOrder.indexOf(playerId);
+      const newTurnOrder = oldTurnOrder.filter(id => id !== playerId);
+      updates[`rooms/${roomCode}/public/turnOrder`] = newTurnOrder;
+
+      let newTurnIdx = pub.currentTurnIdx || 0;
+      if (removedTurnIdx !== -1 && removedTurnIdx < newTurnIdx) {
+        newTurnIdx -= 1;
+      }
+      if (newTurnOrder.length > 0) {
+        newTurnIdx = ((newTurnIdx % newTurnOrder.length) + newTurnOrder.length) % newTurnOrder.length;
       } else {
-        const updates = {
-          [`rooms/${roomCode}/public/players/${playerId}`]: null,
-          [`rooms/${roomCode}/private/${playerId}`]: null
-        };
-        if (pub.hostId === playerId) {
-          updates[`rooms/${roomCode}/public/hostId`] = remainingIds[0];
+        newTurnIdx = 0;
+      }
+      updates[`rooms/${roomCode}/public/currentTurnIdx`] = newTurnIdx;
+
+      if (pub.reverseUntilPlayerId === playerId) {
+        updates[`rooms/${roomCode}/public/reverseUntilPlayerId`] = null;
+        updates[`rooms/${roomCode}/public/direction`] = 1;
+      }
+
+      if (pub.pendingSkillChoice?.playerId === playerId) {
+        updates[`rooms/${roomCode}/public/pendingSkillChoice`] = null;
+      }
+      if (pub.callout?.ownerId === playerId) {
+        updates[`rooms/${roomCode}/public/callout`] = null;
+      }
+
+      if (pub.status === 'draft') {
+        const oldDraftOrder = toArray(pub.draftOrder);
+        const removedDraftIdx = oldDraftOrder.indexOf(playerId);
+        const newDraftOrder = oldDraftOrder.filter(id => id !== playerId);
+        let newDraftIdx = pub.draftIdx || 0;
+        if (removedDraftIdx !== -1 && removedDraftIdx < newDraftIdx) {
+          newDraftIdx -= 1;
         }
-        await update(ref(db), updates);
+        updates[`rooms/${roomCode}/public/draftOrder`] = newDraftOrder;
+        updates[`rooms/${roomCode}/public/draftIdx`] = newDraftIdx;
+
+        if (newDraftIdx >= newDraftOrder.length && newTurnOrder.length > 0) {
+          updates[`rooms/${roomCode}/public/status`] = 'playing';
+          updates[`rooms/${roomCode}/public/currentTurnIdx`] = 0;
+          updates[`rooms/${roomCode}/public/turn`] = createFreshTurnObj(newTurnOrder[0]);
+        }
+      } else if (pub.status === 'playing' && newTurnOrder.length > 0) {
+        const combat = pub.combat;
+        const combatInvolvesLeaver = combat && (
+          combat.attackerId === playerId
+          || combat.defenderId === playerId
+          || toArray(combat.participants).includes(playerId)
+        );
+        if (combatInvolvesLeaver || pub.turn?.playerId === playerId) {
+          updates[`rooms/${roomCode}/public/combat`] = null;
+          updates[`rooms/${roomCode}/public/turn`] = createFreshTurnObj(newTurnOrder[newTurnIdx]);
+        }
       }
     }
+
+    await update(ref(db), updates);
   } catch (err) {
     console.warn('[leaveRoom] Error removing player from room:', err);
   }

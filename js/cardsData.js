@@ -1,5 +1,5 @@
 export const SUPPORT_CARD_DEFS = {
-  DOI_VAN:        { id: 'DOI_VAN',        name: 'Đổi Vận',          count: 14, timing: 'STEP2',    desc: 'Tung lại tối đa 2 viên xúc xắc bất kỳ trong 4 viên vừa gieo (Bước 2).' },
+  DOI_VAN:        { id: 'DOI_VAN',        name: 'Đổi Vận',          count: 14, timing: 'STEP2',    desc: 'Tung lại tối đa 2 viên xúc xắc bất kỳ trong 3 viên vừa gieo (Bước 2).' },
   BE_KIM:         { id: 'BE_KIM',         name: 'Bẻ Kim Đồng Hồ',   count: 9,  timing: 'STEP3',    desc: 'Đẩy hoặc kéo kim đồng hồ 1 vạch ở Bước 3 (không kích hoạt vạch mới).' },
   THAN_HANH:      { id: 'THAN_HANH',      name: 'Thần Hành Phù',    count: 14, timing: 'ACTION',   desc: 'Cộng +3 MP vào tổng Điểm Di Chuyển trong lượt này (dùng ở Bước 4 hoặc Bước 5 trước khi đi).' },
   VU_KHI:         { id: 'VU_KHI',         name: 'Vũ Khí Bí Mật',    count: 8,  timing: 'COMBAT',   desc: 'Cộng +3 điểm vào tổng xúc xắc chiến đấu của bản thân (khi giao chiến 1v1).' },
@@ -70,7 +70,7 @@ export const ZODIAC_DATA = {
   },
   'Dần': {
     hours: [3, 15], season: 'XUAN',
-    thien: { name: 'Hổ Gầm', type: 'Tức thời', desc: 'Xóa toàn bộ hiệu ứng [Tự thân] đang chờ của người khác; nếu không xóa ai, Dần +2 điểm giao chiến trận tới.' },
+    thien: { name: 'Hổ Gầm', type: 'Tức thời', desc: 'Xóa toàn bộ hiệu ứng [Tự thân] đang chờ của người khác; nếu xóa được, Dần +2 điểm giao chiến trận tới.' },
     dia:   { name: 'Vồ Mồi', type: 'Tự thân', desc: 'Ở lượt mình, nếu dừng trong phạm vi 2 ô quanh đối thủ, được lao tới giao chiến với +2 điểm.' },
     riddle: '“Chúa sơn lâm không bao giờ săn mồi theo bầy.”',
     trigger: 'Đầu Bước 5 lượt của Dần (trước di chuyển).',
@@ -93,7 +93,7 @@ export const ZODIAC_DATA = {
     riddle: '“Khi bầu trời đổi chiều, kẻ phàm trần phải cúi đầu.”',
     trigger: 'Tại Bước 4, sau khi kim đồng hồ dừng lại.',
     hiddenA: { name: 'Thiên Phạt', desc: 'Mọi đối thủ cùng Mùa với Thìn bị đẩy lùi 2 ô và mất 1 Mệnh Bài (nếu trên 1 HP).' },
-    hiddenB: { name: 'Nghịch Chuyển Càn Khôn', desc: 'Mọi đối thủ khác Mùa với Thìn lùi 2 ô và đảo chiều đi lượt cả bàn.' }
+    hiddenB: { name: 'Nghịch Chuyển Càn Khôn', desc: 'Mọi đối thủ cùng Mùa với Thìn lùi 2 ô và đảo chiều đi lượt cả bàn.' }
   },
   'Tỵ': {
     hours: [6, 18], season: 'HA',
@@ -106,7 +106,7 @@ export const ZODIAC_DATA = {
   },
   'Ngọ': {
     hours: [7, 19], season: 'HA',
-    thien: { name: 'Thiên Mã', type: 'Tự thân', desc: 'Ở lượt mình, nếu nhóm Di chuyển là 1 đôi (2 viên giống nhau), nhận +4 MP.' },
+    thien: { name: 'Thiên Mã', type: 'Tự thân', desc: 'Ở lượt mình, nếu trong 3 viên xúc xắc có ít nhất 1 đôi giống nhau, nhận +3 MP (bộ ba nhận +5 MP).' },
     dia:   { name: 'Nước Đại', type: 'Tự thân', desc: 'Lượt mình đi xuyên bẫy, bỏ qua bất lợi Mùa và mọi địa hình chỉ tốn 1 MP.' },
     riddle: '“Vó ngựa chỉ thực sự phát điên khi không còn đường lui.”',
     trigger: 'Đầu Bước 5 lượt của Ngọ (trước di chuyển).',

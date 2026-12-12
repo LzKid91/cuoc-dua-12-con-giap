@@ -19,42 +19,7 @@ export const SEASONS = {
 
 export const START_HEXES = ['XUAN:0,-4', 'XUAN:1,-4', 'XUAN:2,-4', 'XUAN:3,-4', 'XUAN:4,-4'];
 
-export const SEASON_CHECKPOINTS = {
-  XUAN: [
-    { hexId: 'XUAN:0,0', name: 'Cổng Hoa Khởi Xuân' },
-    { hexId: 'XUAN:-4,1', name: 'Cổng Bờ Sông' },
-    { hexId: 'XUAN:-3,3', name: 'Cổng Vườn Đào' }
-  ],
-  HA: [
-    { hexId: 'HA:1,-2', name: 'Cổng Tro Nóng' },
-    { hexId: 'HA:-1,3', name: 'Cổng Dung Nham' },
-    { hexId: 'HA:3,1', name: 'Cổng Hỏa Sơn' }
-  ],
-  THU: [
-    { hexId: 'THU:-2,0', name: 'Cổng Rừng Ngoài' },
-    { hexId: 'THU:-1,-2', name: 'Cổng Rừng Sâu' },
-    { hexId: 'THU:0,-3', name: 'Cổng Lá Vàng' }
-  ],
-  DONG: [
-    { hexId: 'DONG:-2,3', name: 'Cổng Tuyết Trắng' },
-    { hexId: 'DONG:-2,1', name: 'Cổng Băng Ngầm' },
-    { hexId: 'DONG:-1,0', name: 'Cổng Băng Lam' }
-  ]
-};
-
 export const SEASON_ORDER = ['XUAN', 'HA', 'THU', 'DONG'];
-export const ALL_CHECKPOINTS = SEASON_ORDER.flatMap((season, seasonIndex) =>
-  SEASON_CHECKPOINTS[season].map((checkpoint, seasonGateIndex) => ({
-    ...checkpoint,
-    season,
-    seasonIndex,
-    seasonGateIndex,
-    index: seasonIndex * 3 + seasonGateIndex
-  }))
-);
-export const CHECKPOINTS_BY_ID = Object.fromEntries(
-  ALL_CHECKPOINTS.map(checkpoint => [checkpoint.hexId, checkpoint])
-);
 
 export const TERRAIN_META = {
   xuan_plain:   { label: 'Đồng bằng Xuân',    cost: 1,  passable: true,  fill: '#DFF0D8', stroke: '#A3D9A5' },
@@ -201,103 +166,60 @@ export function getHexDistance(graph, idA, idB) {
   return Infinity;
 }
 
-function seasonRank(season) {
-  return SEASON_ORDER.indexOf(season);
-}
-
-function canTraverseBridgeEdge() {
-  return true;
-}
-
 export function getReachableHexes(graph, startId, maxMp, options = {}) {
   const {
     extraCost = 0,
-    flatCostOne = false,
-    gateProgress: rawGateProgress = 12
+    flatCostOne = false
   } = options;
-  const gateProgress = Math.max(0, Math.min(12, Number(rawGateProgress) || 0));
   const startNode = graph.nodes[startId];
   if (!startNode || !TERRAIN_META[startNode.terrain]?.passable || maxMp < 0) {
-    return { reachable: new Set(), bestCost: {}, prev: {}, pathByHex: {}, gateProgressByHex: {} };
+    return { reachable: new Set(), bestCost: {}, prev: {}, pathByHex: {} };
   }
 
-  // Dijkstra trên trạng thái (ô hiện tại, tiến độ checkpoint). Nhờ vậy một
-  // lượt đủ MP có thể vượt liên tiếp nhiều checkpoint theo đúng thứ tự.
-  const makeKey = (id, progress) => `${id}|${progress}`;
-  const startKey = makeKey(startId, gateProgress);
-  const bestStateCost = new Map([[startKey, 0]]);
-  const previousState = new Map();
-  const stateData = new Map([[startKey, { id: startId, progress: gateProgress }]]);
-  const bestStateForHex = { [startId]: startKey };
   const bestCost = { [startId]: 0 };
-  const bestProgressForHex = { [startId]: gateProgress };
-  const pq = [{ key: startKey, id: startId, progress: gateProgress, cost: 0 }];
+  const prev = {};
+  const pq = [{ id: startId, cost: 0 }];
   const reachable = new Set();
 
   while (pq.length > 0) {
-    pq.sort((a, b) => a.cost - b.cost || b.progress - a.progress);
+    pq.sort((a, b) => a.cost - b.cost);
     const current = pq.shift();
-    if (current.cost > bestStateCost.get(current.key)) continue;
+    if (current.cost > bestCost[current.id]) continue;
 
     for (const nid of graph.nodes[current.id].neighbors) {
       const target = graph.nodes[nid];
       const meta = TERRAIN_META[target.terrain];
       if (!meta?.passable) continue;
 
-      let nextProgress = current.progress;
-
       const baseCost = flatCostOne ? 1 : meta.cost;
       const stepCost = Math.max(1, baseCost + extraCost);
       let nextCost = current.cost + stepCost;
 
-      // Bước Tối Thiểu: từ ô xuất phát luôn bước được tối thiểu 1 ô hợp lệ.
+      // Bước Tối Thiểu (v3.1): chưa đi ô nào, còn >= 1 MP nhưng không đủ mua bước hợp lệ nào -> được bước 1 ô hợp lệ, MP về 0.
       if (current.id === startId && current.cost === 0 && maxMp >= 1 && stepCost > maxMp) {
         nextCost = maxMp;
       }
 
       if (nextCost > maxMp) continue;
+      if (nextCost >= (bestCost[nid] ?? Infinity)) continue;
 
-      const nextKey = makeKey(nid, nextProgress);
-      if (nextCost >= (bestStateCost.get(nextKey) ?? Infinity)) continue;
-
-      bestStateCost.set(nextKey, nextCost);
-      previousState.set(nextKey, current.key);
-      stateData.set(nextKey, { id: nid, progress: nextProgress });
-      pq.push({ key: nextKey, id: nid, progress: nextProgress, cost: nextCost });
+      bestCost[nid] = nextCost;
+      prev[nid] = current.id;
+      pq.push({ id: nid, cost: nextCost });
       reachable.add(nid);
-
-      const currentBest = bestCost[nid] ?? Infinity;
-      const currentBestProgress = bestProgressForHex[nid] ?? -1;
-      if (nextCost < currentBest || (nextCost === currentBest && nextProgress > currentBestProgress)) {
-        bestCost[nid] = nextCost;
-        bestProgressForHex[nid] = nextProgress;
-        bestStateForHex[nid] = nextKey;
-      }
     }
   }
 
   const pathByHex = {};
-  const prev = {};
-  for (const [hexId, stateKey] of Object.entries(bestStateForHex)) {
-    if (hexId === startId) continue;
-    const path = [];
-    let cursor = stateKey;
-    while (cursor && cursor !== startKey) {
-      const info = stateData.get(cursor);
-      if (!info) break;
-      path.unshift(info.id);
-      cursor = previousState.get(cursor);
-    }
-    pathByHex[hexId] = path;
-    if (path.length > 0) prev[hexId] = path.length > 1 ? path[path.length - 2] : startId;
+  for (const hexId of reachable) {
+    pathByHex[hexId] = reconstructPath(prev, startId, hexId);
   }
 
   return {
     reachable,
     bestCost,
     prev,
-    pathByHex,
-    gateProgressByHex: bestProgressForHex
+    pathByHex
   };
 }
 

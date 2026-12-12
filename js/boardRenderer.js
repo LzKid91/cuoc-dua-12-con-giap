@@ -279,36 +279,6 @@ export class BoardRenderer {
     this.svg.appendChild(hexLayer);
   }
 
-  renderCheckpointMarker(g, node) {
-    const x = node.x + 0.52;
-    const y = node.y - 0.50;
-    const localNumber = (node.checkpointIndex % 3) + 1;
-    const seasonColors = {
-      XUAN: '#2E7D32',
-      HA: '#C62828',
-      THU: '#8D4A20',
-      DONG: '#1565C0'
-    };
-    const color = seasonColors[node.checkpointSeason] || '#8D6E63';
-
-    // Huy hiệu nhỏ ở góc ô để nhận diện checkpoint nhưng không che địa hình.
-    g.appendChild(el('circle', {
-      cx: x, cy: y, r: 0.28,
-      fill: '#FFFDF5', stroke: '#D4AF37', 'stroke-width': 0.10,
-      'pointer-events': 'none'
-    }));
-    g.appendChild(el('circle', {
-      cx: x, cy: y, r: 0.20,
-      fill: color, stroke: '#FFFFFF', 'stroke-width': 0.04,
-      'pointer-events': 'none'
-    }));
-    g.appendChild(el('text', {
-      x, y: y + 0.09, 'text-anchor': 'middle',
-      fill: '#FFFFFF', 'font-size': '0.24', 'font-weight': '900',
-      'pointer-events': 'none'
-    }, `${localNumber}`));
-  }
-
   renderHexSymbol(g, node, meta) {
     const { x, y } = node;
     const t = node.terrain;

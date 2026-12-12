@@ -1,7 +1,6 @@
 import {
-  buildBoardGraph, getReachableHexes, getChallengeZone,
-  TERRAIN_META, ZODIACS, START_HEXES, ALL_CHECKPOINTS,
-  SEASON_ORDER, SEASONS
+  buildBoardGraph, getReachableHexes, getChallengeZone, getHexDistance,
+  TERRAIN_META, ZODIACS, START_HEXES
 } from './mapData.js';
 import { SUPPORT_CARD_DEFS, ZODIAC_DATA } from './cardsData.js';
 import { BoardRenderer } from './boardRenderer.js';
@@ -10,13 +9,14 @@ import {
   subscribePrivate, subscribeConnection, setHiddenChoice, toArray, normalizePublicState
 } from './roomSync.js';
 import {
-  startGame, pickStartHex, rollThreeDice, rollFourDice, rerollSelectedDice,
+  startGame, pickStartHex, rollThreeDice, rerollSelectedDice,
   confirmDiceSplit, bendClockCard, proceedToStep4, chooseLinhKhi,
   resolveSkillChoice, useSavedSkill,
   playSupportCard, discardCardFromHand, declareHiddenSkill,
   submitCallOut, resolveCallOutNoCaller, calculateCurrentMp,
-  proceedToStep5, executeMove, chooseCombatTarget,
-  useCombatWeaponCard, combatPeace, combatYield, resolveCombatRoll,
+  proceedToStep5, useTyBurrowMove, executeMove, resolveLavaChoice,
+  chooseCombatTarget, useCombatWeaponCard, combatSetReady,
+  combatPeace, combatDeclinePeace, combatYield, resolveCombatRoll,
   runBotStep
 } from './gameEngine.js';
 import { initStarfield } from './starfield.js';
@@ -25,14 +25,22 @@ const graph = buildBoardGraph();
 let currentRoom = null;
 let myPlayerId = null;
 let pubState = null;
-let privState = { hiddenChoice: 'A', hand: [] };
+let privState = { hiddenChoice: 'A', hand: [], peekedSecrets: [] };
 let firebaseConnected = null;
 let selectedMoveDie = 0;
-let selectedClockDice = [1, 2];
 let rerollPickIndices = [];
 let rerollMode = null; // null | { type: 'CARD', cardIndex } | { type: 'SKILL' }
 
 const $ = (id) => document.getElementById(id);
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function handleHexHover(hexId) {
   const node = graph.nodes[hexId];
@@ -110,8 +118,7 @@ const renderer = new BoardRenderer(
       const extraCost = pubState.blizzardRoundsLeft > 0 ? 1 : 0;
       const { reachable } = getReachableHexes(graph, me.hexId, mp, {
         extraCost,
-        flatCostOne: pubState.turn.flatCostOne,
-        gateProgress: me.gateProgress ?? 12
+        flatCostOne: pubState.turn.flatCostOne
       });
       if (reachable.has(hexId)) {
         try {
@@ -171,8 +178,14 @@ document.addEventListener('click', async (event) => {
 
 let unsubPublic = null;
 let unsubPrivate = null;
+let unsubConnection = null;
 let toastTimer = null;
 let starfieldController = null;
+let calloutCountdownTimer = null;
+let calloutAutoResolving = false;
+let autoBotEnabled = true;
+let botTimer = null;
+let botBusy = false;
 
 const ZODIAC_EMOJIS = {
   'Tý': '🐭', 'Sửu': '🐂', 'Dần': '🐯', 'Mão': '🐱',
@@ -370,7 +383,7 @@ function renderWaitingRoom(state) {
           </div>
           <div class="slot-info">
             <div class="slot-name-row">
-              <span class="slot-name" title="${p.name}">${p.name}</span>
+              <span class="slot-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
               ${isMe ? '<span class="badge-you">Bạn</span>' : ''}
               ${isPlayerHost ? '<span class="badge-host">Chủ phòng</span>' : ''}
               ${p.isBot ? '<span class="badge-bot">Bot</span>' : ''}
@@ -420,29 +433,37 @@ function renderWaitingRoom(state) {
   }
 }
 
+function clearTimersAndSubs() {
+  if (unsubPublic) { unsubPublic(); unsubPublic = null; }
+  if (unsubPrivate) { unsubPrivate(); unsubPrivate = null; }
+  if (unsubConnection) { unsubConnection(); unsubConnection = null; }
+  if (calloutCountdownTimer) { clearInterval(calloutCountdownTimer); calloutCountdownTimer = null; }
+  if (botTimer) { clearTimeout(botTimer); botTimer = null; }
+  calloutAutoResolving = false;
+  botBusy = false;
+}
+
 async function handleLeaveRoom() {
   if (!currentRoom) return;
   const ok = confirm('Bạn có chắc chắn muốn rời phòng?');
   if (!ok) return;
 
   try {
-    if (unsubPublic) { unsubPublic(); unsubPublic = null; }
-    if (unsubPrivate) { unsubPrivate(); unsubPrivate = null; }
+    clearTimersAndSubs();
     await leaveRoom(currentRoom, myPlayerId);
   } catch (err) {
     console.warn('Lỗi khi rời phòng:', err);
   } finally {
     currentRoom = null;
     pubState = null;
-    privState = { hiddenChoice: 'A', hand: [] };
+    privState = { hiddenChoice: 'A', hand: [], peekedSecrets: [] };
     updateScreenVisibility(null);
     showToast('Đã rời phòng.');
   }
 }
 
 function enterRoom(roomCode, playerId) {
-  if (unsubPublic) { unsubPublic(); unsubPublic = null; }
-  if (unsubPrivate) { unsubPrivate(); unsubPrivate = null; }
+  clearTimersAndSubs();
 
   currentRoom = roomCode;
   myPlayerId = playerId;
@@ -454,17 +475,58 @@ function enterRoom(roomCode, playerId) {
     renderAll();
   });
   unsubPrivate = subscribePrivate(roomCode, playerId, (data) => {
-    privState = data || { hiddenChoice: 'A', hand: [] };
+    privState = data || { hiddenChoice: 'A', hand: [], peekedSecrets: [] };
     renderHand();
     renderActionPanel();
     if (pubState?.status === 'lobby') {
       renderWaitingRoom(pubState);
     }
   });
-  subscribeConnection((connected) => {
+  unsubConnection = subscribeConnection((connected) => {
     firebaseConnected = connected;
     console.info('[Firebase] Realtime Database connected:', connected);
   });
+}
+
+function scheduleAutoBot() {
+  if (botTimer) { clearTimeout(botTimer); botTimer = null; }
+  if (!autoBotEnabled || !currentRoom || !pubState || pubState.hostId !== myPlayerId || botBusy) return;
+  if (pubState.callout) return;
+
+  const players = pubState.players || {};
+  let needsBotAction = false;
+
+  if (pubState.status === 'draft') {
+    const drafterId = toArray(pubState.draftOrder)[pubState.draftIdx];
+    needsBotAction = !!players[drafterId]?.isBot;
+  } else if (pubState.pendingSkillChoice) {
+    needsBotAction = !!players[pubState.pendingSkillChoice.playerId]?.isBot;
+  } else if (pubState.status === 'playing' && pubState.turn) {
+    const turn = pubState.turn;
+    if (turn.phase === 'COMBAT_1V1' && pubState.combat?.type === '1V1') {
+      const c = pubState.combat;
+      needsBotAction = (!!players[c.attackerId]?.isBot && !c.atkReady)
+        || (!!players[c.defenderId]?.isBot && !c.defReady);
+    } else {
+      needsBotAction = !!players[turn.playerId]?.isBot;
+    }
+  }
+
+  if (!needsBotAction) return;
+
+  const roomSnap = currentRoom;
+  botTimer = setTimeout(async () => {
+    botTimer = null;
+    if (!autoBotEnabled || !currentRoom || currentRoom !== roomSnap || !pubState || pubState.hostId !== myPlayerId || botBusy) return;
+    botBusy = true;
+    try {
+      await runBotStep(roomSnap, pubState, graph);
+    } catch (err) {
+      console.warn('[AutoBot] Step failed:', err);
+    } finally {
+      botBusy = false;
+    }
+  }, 700);
 }
 
 function renderAll() {
@@ -501,8 +563,7 @@ function renderAll() {
       const extraCost = pubState.blizzardRoundsLeft > 0 ? 1 : 0;
       reachable = getReachableHexes(graph, me.hexId, mp, {
         extraCost,
-        flatCostOne: pubState.turn.flatCostOne,
-        gateProgress: me.gateProgress ?? 12
+        flatCostOne: pubState.turn.flatCostOne
       }).reachable;
     }
   }
@@ -513,6 +574,7 @@ function renderAll() {
   renderHand();
   renderLogs();
   renderCalloutBanner();
+  scheduleAutoBot();
 }
 
 function renderPlayerList() {
@@ -534,7 +596,7 @@ function renderPlayerList() {
     return `
       <div class="player-row ${isTurn ? 'active-turn' : ''}">
         <div>
-          <strong style="color:${p.color}">#${idx + 1} ${p.zodiac}</strong> ${p.name} ${isMe ? '<b>(Bạn)</b>' : ''} ${isTurn ? '⭐' : ''}
+          <strong style="color:${p.color}">#${idx + 1} ${p.zodiac}</strong> ${escapeHtml(p.name)} ${isMe ? '<b>(Bạn)</b>' : ''} ${isTurn ? '⭐' : ''}
           <div class="sub-meta">${cd} ${savedTag} | ${hiddenTag} | 🃏${p.handCount || 0}</div>
         </div>
         <div class="right-meta">
@@ -557,7 +619,7 @@ function renderActionPanel() {
   if (pubState.status === 'finished') {
     const w = players[pubState.winnerId];
     panel.innerHTML = `
-      <div class="banner-win">🏆 <strong>${w?.zodiac} (${w?.name})</strong> ĐÃ CHẠM TỚI THIÊN ĐÌNH VÀ CHIẾN THẮNG!</div>
+      <div class="banner-win">🏆 <strong>${w?.zodiac} (${escapeHtml(w?.name)})</strong> ĐÃ CHẠM TỚI THIÊN ĐÌNH VÀ CHIẾN THẮNG!</div>
       ${isHost ? '<button id="btnRestartGame" class="btn-green" style="width:100%;margin-top:8px;">Chơi ván mới</button>' : ''}
     `;
     $('btnRestartGame')?.addEventListener('click', () => startGame(currentRoom, pubState));
@@ -607,10 +669,20 @@ function renderActionPanel() {
       <p style="margin-top:6px;">
         ${drafterId === myPlayerId
           ? '👉 <strong>Tới lượt bạn!</strong> Hãy bấm vào 1 trong 5 ô <strong>XP (viền xanh)</strong> ở đáy Mùa Xuân.'
-          : `Đang chờ <strong>${drafter?.zodiac} (${drafter?.name})</strong> chọn ô xuất phát...`}
+          : `Đang chờ <strong>${drafter?.zodiac} (${escapeHtml(drafter?.name)})</strong> chọn ô xuất phát...`}
       </p>
-      ${isHost && drafter?.isBot ? '<button id="btnBotStep" style="margin-top:8px;width:100%;">🤖 Cho Bot chọn ô</button>' : ''}
+      ${isHost && drafter?.isBot ? `
+        <div class="btn-row" style="margin-top:8px;">
+          <button id="btnToggleAutoBot" class="btn-muted">${autoBotEnabled ? '🤖 Auto-Bot: BẬT' : '⏸️ Auto-Bot: TẮT'}</button>
+          <button id="btnBotStep">🤖 Cho Bot chọn ô</button>
+        </div>
+      ` : ''}
     `;
+    $('btnToggleAutoBot')?.addEventListener('click', () => {
+      autoBotEnabled = !autoBotEnabled;
+      renderActionPanel();
+      scheduleAutoBot();
+    });
     $('btnBotStep')?.addEventListener('click', () => runBotStep(currentRoom, pubState, graph));
     return;
   }
@@ -621,59 +693,188 @@ function renderActionPanel() {
   const isMyTurn = turn.playerId === myPlayerId;
   const canBotAct = isHost && active?.isBot;
 
-  let html = `<div class="turn-header">Lượt của: <strong style="color:${active.color}">${active.zodiac} (${active.name})</strong></div>`;
+  let html = `<div class="turn-header">Lượt của: <strong style="color:${active.color}">${active.zodiac} (${escapeHtml(active.name)})</strong></div>`;
   if (pubState.lastEvent) {
     html += `<div class="event-pill">⚡ Sự kiện gần nhất: <strong>${pubState.lastEvent.name}</strong> — ${pubState.lastEvent.desc}</div>`;
   }
 
-  if (canBotAct) {
-    html += `<button id="btnBotStep" style="width:100%;margin-top:8px;background:#455a64;">🤖 Thực hiện bước tiếp theo cho ${active.zodiac}</button>`;
+  // Ưu tiên 1: Quyết định kích hoạt giờ Con Giáp (luôn hiển thị cho chủ nhân dù không phải lượt của họ!)
+  if (pubState.pendingSkillChoice) {
+    const sc = pubState.pendingSkillChoice;
+    if (sc.playerId === myPlayerId) {
+      html += `
+        <div class="skill-choice-box">
+          <div class="skill-choice-header">
+            🌟 <strong>GIỜ CON GIÁP CỦA BẠN: ${sc.zodiac} (${sc.isThien ? 'Thiên' : 'Địa'} – ${sc.name})</strong>
+          </div>
+          <div class="skill-choice-desc">${sc.desc} <span class="tag">${sc.type}</span></div>
+          ${me?.savedSkill ? `<div class="warn-bar" style="margin:6px 0;">⚠️ Bạn đang giữ: <b>${me.savedSkill.name}</b> (${me.savedSkill.isThien ? 'Thiên' : 'Địa'}). Nếu giữ kỹ năng mới sẽ thay thế.</div>` : ''}
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="btnUseSkillNow" class="btn-green">⚡ Sử dụng luôn bây giờ</button>
+            <button id="btnSaveSkillLater" class="btn-gold">💾 Giữ lại cho vòng sau</button>
+            ${me?.savedSkill ? '<button id="btnKeepOldSkill" class="btn-muted">❌ Giữ nguyên chiêu cũ</button>' : ''}
+          </div>
+        </div>
+      `;
+    } else {
+      const scOwner = pubState.players[sc.playerId];
+      html += `
+        <div class="skill-choice-box waiting">
+          ⏰ Kim dừng tại giờ <strong>${sc.zodiac} (${escapeHtml(scOwner?.name || 'Đối thủ')})</strong>:
+          <b>${sc.name}</b> (${sc.isThien ? 'Thiên' : 'Địa'}).
+          <br/>
+          <em>Đang chờ ${sc.zodiac} chọn Sử dụng luôn hay Giữ lại cho vòng sau...</em>
+          ${isHost && scOwner?.isBot ? '<button id="btnBotResolveSkill" class="btn-muted" style="margin-top:6px;width:100%;">🤖 Cho Bot chọn</button>' : ''}
+        </div>
+      `;
+    }
     panel.innerHTML = html;
-    $('btnBotStep').addEventListener('click', () => runBotStep(currentRoom, pubState, graph));
+    $('btnUseSkillNow')?.addEventListener('click', async () => {
+      try { await resolveSkillChoice(currentRoom, pubState, graph, 'USE'); } catch (e) { alert(e.message); }
+    });
+    $('btnSaveSkillLater')?.addEventListener('click', async () => {
+      try { await resolveSkillChoice(currentRoom, pubState, graph, 'SAVE'); } catch (e) { alert(e.message); }
+    });
+    $('btnKeepOldSkill')?.addEventListener('click', async () => {
+      try { await resolveSkillChoice(currentRoom, pubState, graph, 'KEEP_OLD'); } catch (e) { alert(e.message); }
+    });
+    $('btnBotResolveSkill')?.addEventListener('click', async () => {
+      try {
+        const scItem = pubState.pendingSkillChoice;
+        if (!scItem) return;
+        const choice = (scItem.type === 'Tự thân' && pubState.turn?.playerId !== scItem.playerId) ? 'SAVE' : 'USE';
+        await resolveSkillChoice(currentRoom, pubState, graph, choice);
+      } catch (e) { alert(e.message); }
+    });
     return;
   }
 
-  // Giao chiến 1v1 (cả 2 bên đều thấy nút)
+  // Ưu tiên 2: Giao chiến 1v1 (luôn hiển thị cho cả 2 bên bất kể lượt ai hay đấu với Bot!)
   if (turn.phase === 'COMBAT_1V1' && pubState.combat) {
     const c = pubState.combat;
     const atk = players[c.attackerId], def = players[c.defenderId];
-    const inCombat = myPlayerId === c.attackerId || myPlayerId === c.defenderId;
+    const isAtk = myPlayerId === c.attackerId;
+    const isDef = myPlayerId === c.defenderId;
+    const inCombat = isAtk || isDef;
+    const myReady = isAtk ? c.atkReady : (isDef ? c.defReady : false);
+    const myBanned = isAtk ? c.atkBanCards : (isDef ? c.defBanCards : false);
+    const hasBotUnready = isHost && ((atk?.isBot && !c.atkReady) || (def?.isBot && !c.defReady));
+
     html += `
       <div class="combat-box">
-        <strong>⚔️ GIAO CHIẾN 1v1 (${c.season})</strong><br/>
-        ${atk.zodiac} (+${c.atkBonus}) <strong>VS</strong> ${def.zodiac} (+${c.defBonus})
+        <strong>⚔️ GIAO CHIẾN 1v1 (${c.season})</strong>
+        <div class="combat-versus">
+          <span><b>${atk?.zodiac}</b> (+${c.atkBonus}) ${c.atkReady ? '✅' : '⏳'} ${c.atkBanCards ? '🚫Thẻ' : ''}</span>
+          <strong>VS</strong>
+          <span><b>${def?.zodiac}</b> (+${c.defBonus}) ${c.defReady ? '✅' : '⏳'} ${c.defBanCards ? '🚫Thẻ' : ''}</span>
+        </div>
         ${inCombat ? `
+          ${c.peaceProposedBy && c.peaceProposedBy !== myPlayerId ? `
+            <div class="peace-prompt">
+              🕊️ <strong>${players[c.peaceProposedBy]?.zodiac}</strong> đề nghị <strong>HÒA BÌNH</strong>!
+              <div class="btn-row" style="margin-top:6px;">
+                <button id="btnPeace" class="btn-green">🕊️ Đồng ý Hòa bình</button>
+                <button id="btnDeclinePeace" class="btn-muted">❌ Từ chối</button>
+              </div>
+            </div>
+          ` : (c.peaceProposedBy === myPlayerId ? '<div class="peace-prompt">🕊️ Đã gửi đề nghị Hòa bình — đang chờ đối thủ...</div>' : '')}
           <div class="btn-row" style="margin-top:8px;">
-            <button id="btnCombatRoll">🎲 Tung 2d6 Giao chiến</button>
-            ${c.season !== 'THU' ? '<button id="btnPeace" class="btn-green">🕊️ Hòa bình</button>' : ''}
+            ${!myReady
+              ? '<button id="btnCombatReady" class="btn-green">✅ Sẵn sàng & Tung 2d6</button>'
+              : '<button class="btn-muted" disabled>⏳ Đã sẵn sàng — chờ đối thủ...</button>'}
+            ${c.season !== 'THU' && !c.peaceProposedBy ? '<button id="btnPeace" class="btn-green">🕊️ Đề nghị Hòa bình</button>' : ''}
             <button id="btnYield" class="btn-muted">🏳️ Nhường</button>
+            ${me && me.hiddenUses < 2 && me.cooldownHidden === 0 ? '<button id="btnUseHidden">👁️ Kỹ năng Ẩn</button>' : ''}
           </div>
-          <small style="display:block;margin-top:4px;">Bạn có thể bấm dùng lá <b>Vũ Khí Bí Mật (+3)</b> ở mục Thẻ trên tay trước khi tung!</small>
+          <small style="display:block;margin-top:5px;">
+            ${myBanned ? '🚫 Bạn đang bị Răng Nanh Ngầm cấm dùng Thẻ Hỗ Trợ trận này.' : 'Có thể dùng lá <b>Vũ Khí Bí Mật (+3)</b> ở mục Thẻ trên tay trước khi bấm Sẵn sàng!'}
+          </small>
         ` : '<p style="margin-top:6px;">Đang chờ 2 bên phân định Giao chiến...</p>'}
+        ${hasBotUnready ? '<button id="btnBotStep" class="btn-muted" style="margin-top:6px;width:100%;">🤖 Cho Bot Sẵn sàng</button>' : ''}
       </div>
     `;
     panel.innerHTML = html;
-    $('btnCombatRoll')?.addEventListener('click', () => resolveCombatRoll(currentRoom, pubState, graph));
+    $('btnCombatReady')?.addEventListener('click', async () => { try { await combatSetReady(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); } });
     $('btnPeace')?.addEventListener('click', async () => { try { await combatPeace(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); } });
-    $('btnYield')?.addEventListener('click', () => combatYield(currentRoom, pubState, graph, myPlayerId));
+    $('btnDeclinePeace')?.addEventListener('click', async () => { try { await combatDeclinePeace(currentRoom, pubState, myPlayerId); } catch (e) { alert(e.message); } });
+    $('btnYield')?.addEventListener('click', async () => { try { await combatYield(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); } });
+    $('btnUseHidden')?.addEventListener('click', async () => { try { await declareHiddenSkill(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); } });
+    $('btnBotStep')?.addEventListener('click', () => runBotStep(currentRoom, pubState, graph));
     return;
   }
 
+  // Ưu tiên 3: Hỗn chiến
   if (turn.phase === 'COMBAT_MELEE' && pubState.combat) {
     html += `
       <div class="combat-box">
         <strong>⚔️ HỖN CHIẾN ${pubState.combat.participants.length} NGƯỜI!</strong>
-        ${isMyTurn ? '<button id="btnMeleeRoll" style="width:100%;margin-top:8px;">🎲 Tung 2d6 Phân Định Hỗn Chiến</button>' : '<p>Đang chờ phân định Hỗn chiến...</p>'}
+        ${isMyTurn ? '<button id="btnMeleeRoll" style="width:100%;margin-top:8px;">🎲 Tung 2d6 Phân Định Hỗn Chiến</button>'
+          : (canBotAct ? '<button id="btnBotStep" style="width:100%;margin-top:8px;">🤖 Cho Bot tung Hỗn chiến</button>' : '<p>Đang chờ phân định Hỗn chiến...</p>')}
       </div>
     `;
     panel.innerHTML = html;
     $('btnMeleeRoll')?.addEventListener('click', () => resolveCombatRoll(currentRoom, pubState, graph));
+    $('btnBotStep')?.addEventListener('click', () => runBotStep(currentRoom, pubState, graph));
     return;
   }
 
+  // Ưu tiên 4: Ô Lửa Mùa Hạ (người chơi chọn bỏ thẻ nào hoặc lùi lại 1 ô)
+  if (turn.phase === 'STEP5_LAVA_CHOICE' && turn.pendingLava && isMyTurn) {
+    const hand = toArray(privState.hand);
+    html += `
+      <div class="lava-choice-box">
+        <strong>🔥 Ô LỬA MÙA HẠ!</strong>
+        <p style="margin:4px 0 8px;font-size:0.82rem;">Chọn 1 Thẻ Hỗ Trợ để bỏ qua lửa, hoặc lùi lại 1 ô để giữ thẻ:</p>
+        <div class="btn-row">
+          ${hand.map((cid, idx) => `<button class="lava-drop-btn" data-idx="${idx}">🔥 Bỏ ${SUPPORT_CARD_DEFS[cid]?.name || cid}</button>`).join('')}
+          <button id="btnLavaPushBack" class="btn-muted">↩️ Lùi lại 1 ô (giữ thẻ)</button>
+        </div>
+      </div>
+    `;
+    panel.innerHTML = html;
+    panel.querySelectorAll('.lava-drop-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        try { await resolveLavaChoice(currentRoom, pubState, graph, myPlayerId, 'DROP_CARD', Number(btn.dataset.idx)); } catch (e) { alert(e.message); }
+      });
+    });
+    $('btnLavaPushBack')?.addEventListener('click', async () => {
+      try { await resolveLavaChoice(currentRoom, pubState, graph, myPlayerId, 'PUSH_BACK'); } catch (e) { alert(e.message); }
+    });
+    return;
+  }
+
+  // Ưu tiên 5: Bot đang giữ lượt
+  if (canBotAct) {
+    html += `
+      <div class="btn-row" style="margin-top:8px;">
+        <button id="btnToggleAutoBot" class="btn-muted">${autoBotEnabled ? '🤖 Auto-Bot: BẬT' : '⏸️ Auto-Bot: TẮT'}</button>
+        <button id="btnBotStep" style="flex:1;background:#455a64;">🤖 Bước tiếp (${active.zodiac})</button>
+      </div>
+      ${me && me.hiddenUses < 2 && me.cooldownHidden === 0 ? '<button id="btnUseHidden" style="width:100%;margin-top:6px;">👁️ Kích hoạt Kỹ năng Ẩn ngoài lượt</button>' : ''}
+    `;
+    panel.innerHTML = html;
+    $('btnToggleAutoBot')?.addEventListener('click', () => {
+      autoBotEnabled = !autoBotEnabled;
+      renderActionPanel();
+      scheduleAutoBot();
+    });
+    $('btnBotStep')?.addEventListener('click', () => runBotStep(currentRoom, pubState, graph));
+    $('btnUseHidden')?.addEventListener('click', async () => {
+      try { await declareHiddenSkill(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); }
+    });
+    return;
+  }
+
+  // Ưu tiên 6: Đang chờ người chơi khác (vẫn cho phép bật Kỹ năng Ẩn ngoài lượt!)
   if (!isMyTurn) {
     html += `<p style="margin-top:8px;">Đang ở pha <strong>${phaseLabel(turn.phase)}</strong>. Chờ ${active.zodiac} thao tác...</p>`;
+    if (me && me.hiddenUses < 2 && me.cooldownHidden === 0) {
+      html += `<button id="btnUseHidden" style="width:100%;margin-top:8px;">👁️ Kích hoạt Kỹ năng Ẩn ngoài lượt</button>`;
+    }
     panel.innerHTML = html;
+    $('btnUseHidden')?.addEventListener('click', async () => {
+      try { await declareHiddenSkill(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); }
+    });
     return;
   }
 
@@ -732,36 +933,7 @@ function renderActionPanel() {
     `;
   } else if (turn.phase === 'STEP4_ACTION') {
     html += `<p style="margin:6px 0;"><strong>Bước 4:</strong> Hiệu ứng giờ & Thẻ Hỗ Trợ (${turn.cardsUsed}/2 thẻ đã dùng).</p>`;
-    if (pubState.pendingSkillChoice) {
-      const sc = pubState.pendingSkillChoice;
-      if (sc.playerId === myPlayerId) {
-        html += `
-          <div class="skill-choice-box">
-            <div class="skill-choice-header">
-              🌟 <strong>GIỜ CON GIÁP CỦA BẠN: ${sc.zodiac} (${sc.isThien ? 'Thiên' : 'Địa'} – ${sc.name})</strong>
-            </div>
-            <div class="skill-choice-desc">${sc.desc} <span class="tag">${sc.type}</span></div>
-            ${me?.savedSkill ? `<div class="warn-bar" style="margin:6px 0;">⚠️ Bạn đang giữ: <b>${me.savedSkill.name}</b> (${me.savedSkill.isThien ? 'Thiên' : 'Địa'}). Nếu giữ kỹ năng mới sẽ thay thế.</div>` : ''}
-            <div class="btn-row" style="margin-top:8px;">
-              <button id="btnUseSkillNow" class="btn-green">⚡ Sử dụng luôn bây giờ</button>
-              <button id="btnSaveSkillLater" class="btn-gold">💾 Giữ lại cho vòng sau</button>
-              ${me?.savedSkill ? '<button id="btnKeepOldSkill" class="btn-muted">❌ Giữ nguyên chiêu cũ</button>' : ''}
-            </div>
-          </div>
-        `;
-      } else {
-        const scOwner = pubState.players[sc.playerId];
-        html += `
-          <div class="skill-choice-box waiting">
-            ⏰ Kim dừng tại giờ <strong>${sc.zodiac} (${scOwner?.name || 'Đối thủ'})</strong>:
-            <b>${sc.name}</b> (${sc.isThien ? 'Thiên' : 'Địa'}).
-            <br/>
-            <em>Đang chờ ${sc.zodiac} chọn Sử dụng luôn hay Giữ lại cho vòng sau...</em>
-            ${isHost && scOwner?.isBot ? '<button id="btnBotResolveSkill" class="btn-muted" style="margin-top:6px;width:100%;">🤖 Cho Bot chọn</button>' : ''}
-          </div>
-        `;
-      }
-    } else if (turn.linhKhiPending) {
+    if (turn.linhKhiPending) {
       html += `
         <div class="linhkhi-box">
           <strong>✨ Chọn Linh Khí Thời Gian:</strong>
@@ -787,9 +959,9 @@ function renderActionPanel() {
     const extraCost = pubState.blizzardRoundsLeft > 0 ? 1 : 0;
     const { reachable, bestCost } = getReachableHexes(graph, me.hexId, mp, {
       extraCost,
-      flatCostOne: turn.flatCostOne,
-      gateProgress: me.gateProgress ?? 12
+      flatCostOne: turn.flatCostOne
     });
+    const hasTyBurrow = toArray(me.pendingSelf).includes('Tý_DIA');
     const moveOptions = [...reachable]
       .map(hexId => {
         const node = graph.nodes[hexId];
@@ -813,6 +985,12 @@ function renderActionPanel() {
       <p style="margin:5px 0 8px;font-size:0.82rem;color:#3e2723;">
         👉 <strong>Bấm trực tiếp vào ô viền xanh phát sáng</strong> trên bản đồ để đi, hoặc bấm chọn nhanh:
       </p>
+
+      ${hasTyBurrow ? `
+        <button type="button" id="btnUseTyBurrow" class="btn-purple" style="width:100%;margin-bottom:6px;">
+          🐀 Dùng Đào Hang (nhảy sau lưng đối thủ phía trước thay cho di chuyển)
+        </button>
+      ` : ''}
 
       ${bestOption && bestOption.node.distToFinish < currentDist ? `
         <button type="button" class="best-move-btn move-option-btn" data-hex-id="${bestOption.id}">
@@ -862,30 +1040,15 @@ function renderActionPanel() {
     html += `<p style="margin:6px 0;"><strong>Chọn 1 đối thủ để Giao chiến 1v1:</strong></p><div class="btn-row">`;
     for (const tid of toArray(turn.combatTargets)) {
       const t = players[tid];
-      html += `<button class="pick-target-btn" data-tid="${tid}">⚔️ Đánh ${t.zodiac} (${t.name})</button>`;
+      html += `<button class="pick-target-btn" data-tid="${tid}">⚔️ Đánh ${t.zodiac} (${escapeHtml(t.name)})</button>`;
     }
     html += `</div>`;
   }
 
   panel.innerHTML = html;
 
-  // Bind events cho bảng hành động
-  $('btnUseSkillNow')?.addEventListener('click', async () => {
-    try { await resolveSkillChoice(currentRoom, pubState, graph, 'USE'); } catch (e) { alert(e.message); }
-  });
-  $('btnSaveSkillLater')?.addEventListener('click', async () => {
-    try { await resolveSkillChoice(currentRoom, pubState, graph, 'SAVE'); } catch (e) { alert(e.message); }
-  });
-  $('btnKeepOldSkill')?.addEventListener('click', async () => {
-    try { await resolveSkillChoice(currentRoom, pubState, graph, 'KEEP_OLD'); } catch (e) { alert(e.message); }
-  });
-  $('btnBotResolveSkill')?.addEventListener('click', async () => {
-    try {
-      const sc = pubState.pendingSkillChoice;
-      if (!sc) return;
-      const choice = (sc.type === 'Tự thân' && pubState.turn?.playerId !== sc.playerId) ? 'SAVE' : 'USE';
-      await resolveSkillChoice(currentRoom, pubState, graph, choice);
-    } catch (e) { alert(e.message); }
+  $('btnUseTyBurrow')?.addEventListener('click', async () => {
+    try { await useTyBurrowMove(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); }
   });
   $('btnUseSavedSkillAction')?.addEventListener('click', async () => {
     try { await useSavedSkill(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); }
@@ -950,8 +1113,7 @@ function renderActionPanel() {
         const mp = calculateCurrentMp(pubState, graph);
         const { pathByHex } = getReachableHexes(graph, me.hexId, mp, {
           extraCost: pubState.blizzardRoundsLeft > 0 ? 1 : 0,
-          flatCostOne: pubState.turn?.flatCostOne,
-          gateProgress: me.gateProgress ?? 12
+          flatCostOne: pubState.turn?.flatCostOne
         });
         const path = pathByHex[targetHexId] || [];
         renderer.showPathPreview([me.hexId, ...path]);
@@ -981,9 +1143,26 @@ function renderHand() {
   const handEl = $('handPanel');
   if (!pubState || !myPlayerId) return;
   const hand = toArray(privState.hand);
+  const peeked = toArray(privState.peekedSecrets);
   const me = pubState.players?.[myPlayerId];
   const turn = pubState.turn;
   const isMyTurn = turn?.playerId === myPlayerId;
+  const in1v1Combat = pubState.combat?.type === '1V1'
+    && (pubState.combat.attackerId === myPlayerId || pubState.combat.defenderId === myPlayerId);
+  const myCombatCardsBanned = in1v1Combat && (
+    (pubState.combat.attackerId === myPlayerId && pubState.combat.atkBanCards)
+    || (pubState.combat.defenderId === myPlayerId && pubState.combat.defBanCards)
+  );
+
+  let peekedHtml = '';
+  if (peeked.length > 0) {
+    peekedHtml = `
+      <div class="peeked-secrets-box">
+        <div style="font-size:0.74rem;font-weight:800;color:#4a148c;">☀️ THÔNG TIN SOI KÍN (RIÊNG BẠN THẤY)</div>
+        ${peeked.map(s => `<div>• <strong>${s.targetZodiac}</strong> (${escapeHtml(s.targetName)}): Biến thể <b>${s.hiddenChoice}</b></div>`).join('')}
+      </div>
+    `;
+  }
 
   let savedSkillHtml = '';
   if (me?.savedSkill) {
@@ -1005,7 +1184,7 @@ function renderHand() {
   }
 
   if (hand.length === 0) {
-    handEl.innerHTML = savedSkillHtml + '<small style="color:#6d4c41;">Chưa có Thẻ Hỗ Trợ trên tay (đi qua Trạm +1 / +2 Thẻ để rút).</small>';
+    handEl.innerHTML = peekedHtml + savedSkillHtml + '<small style="color:#6d4c41;">Chưa có Thẻ Hỗ Trợ trên tay (đi qua Trạm +1 / +2 Thẻ để rút).</small>';
     $('btnUseSavedSkillHand')?.addEventListener('click', async () => {
       try { await useSavedSkill(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); }
     });
@@ -1044,8 +1223,10 @@ function renderHand() {
           actionBtn = `<button class="card-use-btn btn-muted" disabled title="Dùng ở Bước 3 khi kim dừng">Bước 3</button>`;
         }
       } else if (cardId === 'VU_KHI') {
-        if (pubState.combat?.type === '1V1' && (pubState.combat.attackerId === myPlayerId || pubState.combat.defenderId === myPlayerId)) {
-          actionBtn = `<button class="card-use-btn" data-act="VU_KHI" data-idx="${idx}">+3 Điểm</button>`;
+        if (in1v1Combat) {
+          actionBtn = myCombatCardsBanned
+            ? `<button class="card-use-btn btn-muted" disabled title="Bị Răng Nanh Ngầm cấm thẻ">Cấm thẻ</button>`
+            : `<button class="card-use-btn" data-act="VU_KHI" data-idx="${idx}">+3 Điểm</button>`;
         } else {
           actionBtn = `<button class="card-use-btn btn-muted" disabled title="Dùng khi tham gia giao chiến 1v1">Khi giao chiến</button>`;
         }
@@ -1056,8 +1237,10 @@ function renderHand() {
       }
     } else {
       // Không phải lượt của mình
-      if (cardId === 'VU_KHI' && pubState.combat?.type === '1V1' && (pubState.combat.attackerId === myPlayerId || pubState.combat.defenderId === myPlayerId)) {
-        actionBtn = `<button class="card-use-btn" data-act="VU_KHI" data-idx="${idx}">+3 Điểm</button>`;
+      if (cardId === 'VU_KHI' && in1v1Combat) {
+        actionBtn = myCombatCardsBanned
+          ? `<button class="card-use-btn btn-muted" disabled title="Bị Răng Nanh Ngầm cấm thẻ">Cấm thẻ</button>`
+          : `<button class="card-use-btn" data-act="VU_KHI" data-idx="${idx}">+3 Điểm</button>`;
       } else if (cardId === 'HO_THAN') {
         actionBtn = `<span class="tag-passive" title="Tự động kích hoạt khi bạn nhận sát thương">🛡️ Tự kích hoạt</span>`;
       } else if (cardId === 'SUONG_MU') {
@@ -1083,7 +1266,7 @@ function renderHand() {
     `;
   }).join('');
 
-  handEl.innerHTML = savedSkillHtml + overWarn + cardsHtml;
+  handEl.innerHTML = peekedHtml + savedSkillHtml + overWarn + cardsHtml;
 
   $('btnUseSavedSkillHand')?.addEventListener('click', async () => {
     try { await useSavedSkill(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); }
@@ -1117,7 +1300,8 @@ function renderHand() {
             if (valid.length > 1) {
               const names = valid.map((v, i) => `${i + 1}: ${v.zodiac} (${v.name})`).join('\n');
               const pick = prompt(`Chọn đối thủ để hoán đổi vị trí:\n${names}\n(Nhập số 1-${valid.length}):`, '1');
-              const n = parseInt(pick) - 1;
+              if (pick === null) return;
+              const n = parseInt(pick, 10) - 1;
               if (n >= 0 && n < valid.length) targetId = valid[n].id;
             }
             await playSupportCard(currentRoom, pubState, graph, myPlayerId, idx, targetId);
@@ -1131,7 +1315,8 @@ function renderHand() {
             if (others.length > 1) {
               const names = others.map((v, i) => `${i + 1}: ${v.zodiac} (${v.name})`).join('\n');
               const pick = prompt(`Chọn đối thủ để khóa chiêu Thiên/Địa thêm 1 vòng:\n${names}\n(Nhập số 1-${others.length}):`, '1');
-              const n = parseInt(pick) - 1;
+              if (pick === null) return;
+              const n = parseInt(pick, 10) - 1;
               if (n >= 0 && n < others.length) targetId = others[n].id;
             }
             await playSupportCard(currentRoom, pubState, graph, myPlayerId, idx, targetId);
@@ -1147,7 +1332,8 @@ function renderHand() {
             if (valid.length > 1) {
               const names = valid.map((v, i) => `${i + 1}: ${v.zodiac} (${v.name})`).join('\n');
               const pick = prompt(`Chọn đối thủ cùng Mùa để cướp thẻ:\n${names}\n(Nhập số 1-${valid.length}):`, '1');
-              const n = parseInt(pick) - 1;
+              if (pick === null) return;
+              const n = parseInt(pick, 10) - 1;
               if (n >= 0 && n < valid.length) targetId = valid[n].id;
             }
             await playSupportCard(currentRoom, pubState, graph, myPlayerId, idx, targetId);
@@ -1166,32 +1352,66 @@ function renderHand() {
 
 function renderCalloutBanner() {
   const box = $('calloutBanner');
+  if (calloutCountdownTimer) {
+    clearInterval(calloutCountdownTimer);
+    calloutCountdownTimer = null;
+  }
   if (!pubState?.callout) {
     box.style.display = 'none';
+    calloutAutoResolving = false;
     return;
   }
   const c = pubState.callout;
   const owner = pubState.players[c.ownerId];
   const me = pubState.players[myPlayerId];
-  const canCall = me && myPlayerId !== c.ownerId && me.hp >= 2;
+  const isOwner = myPlayerId === c.ownerId;
+  const canCall = me && !isOwner && me.hp >= 2;
   const zInfo = ZODIAC_DATA[owner.zodiac];
+  const secsLeft = Math.max(0, Math.ceil(((c.expiresAt || Date.now()) - Date.now()) / 1000));
 
   box.style.display = 'block';
   box.innerHTML = `
-    <strong>👁️ ${owner.zodiac} (${owner.name}) kích hoạt Kỹ năng Ẩn!</strong>
+    <strong>👁️ ${owner.zodiac} (${escapeHtml(owner.name)}) kích hoạt Kỹ năng Ẩn!</strong>
+    <span class="callout-timer">⏱️ Còn <b id="calloutTimerText">${secsLeft}</b>s</span>
     <div style="font-size:0.83rem;margin:4px 0;"><em>${zInfo.riddle}</em></div>
     <div style="font-size:0.8rem;">A: ${zInfo.hiddenA.name} | B: ${zInfo.hiddenB.name}</div>
-    <div class="btn-row" style="margin-top:8px;">
+    <div class="btn-row" style="margin-top:8px;justify-content:center;">
       ${canCall ? `
         <button id="btnCallA">🚨 Call Out: A</button>
         <button id="btnCallB">🚨 Call Out: B</button>
       ` : ''}
-      <button id="btnSkipCall" class="btn-muted">Không ai Call Out → Kích hoạt</button>
+      ${!isOwner
+        ? '<button id="btnSkipCall" class="btn-muted">Không Call Out → Cho kích hoạt</button>'
+        : '<small style="color:#ffe082;">⏳ Đang chờ đối thủ quyết định Call Out...</small>'}
     </div>
   `;
   $('btnCallA')?.addEventListener('click', () => submitCallOut(currentRoom, pubState, graph, myPlayerId, 'A'));
   $('btnCallB')?.addEventListener('click', () => submitCallOut(currentRoom, pubState, graph, myPlayerId, 'B'));
-  $('btnSkipCall')?.addEventListener('click', () => resolveCallOutNoCaller(currentRoom, pubState, graph));
+  $('btnSkipCall')?.addEventListener('click', async () => {
+    try { await resolveCallOutNoCaller(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); }
+  });
+
+  calloutCountdownTimer = setInterval(async () => {
+    if (!pubState?.callout || !currentRoom) {
+      clearInterval(calloutCountdownTimer);
+      calloutCountdownTimer = null;
+      return;
+    }
+    const remMs = (pubState.callout.expiresAt || 0) - Date.now();
+    const timerEl = $('calloutTimerText');
+    if (timerEl) timerEl.textContent = String(Math.max(0, Math.ceil(remMs / 1000)));
+    if (remMs <= 0 && !calloutAutoResolving && (myPlayerId === pubState.callout.ownerId || myPlayerId === pubState.hostId)) {
+      calloutAutoResolving = true;
+      clearInterval(calloutCountdownTimer);
+      calloutCountdownTimer = null;
+      try {
+        await resolveCallOutNoCaller(currentRoom, pubState, graph, myPlayerId);
+      } catch (err) {
+        console.warn('[CallOut] Auto-resolve failed:', err);
+        calloutAutoResolving = false;
+      }
+    }
+  }, 250);
 }
 
 function renderLogs() {
@@ -1206,6 +1426,7 @@ function phaseLabel(ph) {
     STEP3_CLOCK: 'Bước 3 (Quay đồng hồ)',
     STEP4_ACTION: 'Bước 4 (Kỹ năng & Thẻ)',
     STEP5_MOVE: 'Bước 5 (Di chuyển)',
+    STEP5_LAVA_CHOICE: 'Bước 5 (Chọn xử lý Ô Lửa)',
     COMBAT_CHOOSE: 'Chọn mục tiêu Giao chiến',
     COMBAT_1V1: 'Giao chiến 1v1',
     COMBAT_MELEE: 'Hỗn chiến'
