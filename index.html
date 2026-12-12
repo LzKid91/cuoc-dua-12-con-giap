@@ -27,6 +27,7 @@
 
     <div class="controls" id="roomInfoBar" style="display:none;">
       <span id="clockReadout">Vòng 1 | ⏰ 3h</span>
+      <button id="btnToggleSfx" class="btn-muted" title="Bật/tắt âm thanh hiệu ứng">🔊 Âm thanh</button>
       <button id="btnOpenGuide" class="btn-muted">📖 Tra cứu 12 Con Giáp</button>
       <button id="btnTopbarLeave" class="btn-muted btn-leave">🚪 Rời phòng</button>
     </div>
@@ -174,6 +175,34 @@
   <!-- 3. MÀN HÌNH BẢN ĐỒ & TRẬN ĐẤU (Chỉ hiện khi Host bấm Bắt đầu ván đấu) -->
   <main class="layout" id="gameLayout" style="display:none;">
     <section class="board-wrap">
+      <div id="eventFlashBanner" class="event-flash-banner" style="display:none;" aria-live="polite"></div>
+
+      <button id="btnToggleLegend" class="board-legend-toggle" type="button" title="Xem chú giải địa hình">
+        🗺️ Chú giải
+      </button>
+      <div id="boardLegendDrawer" class="board-legend-drawer" style="display:none;">
+        <div class="legend-header">
+          <strong>🗺️ Chú giải bản đồ v3.1</strong>
+          <button id="btnCloseLegend" class="legend-close-btn" type="button">✕</button>
+        </div>
+        <div class="legend-list">
+          <div><span class="leg-dot" style="background:#DFF0D8;border-color:#A3D9A5;"></span> <b>Đồng bằng / Đường mòn:</b> 1 MP</div>
+          <div><span class="leg-dot" style="background:#42A5F5;border-color:#1E88E5;"></span> <b>Sông Suối:</b> Vật cản (cấm đi/dịch chuyển)</div>
+          <div><span class="leg-dot" style="background:#FF6E40;border-color:#D84315;"></span> <b>Ô Lửa (Hạ):</b> 1 MP; bỏ 1 thẻ hoặc lùi 1 ô</div>
+          <div><span class="leg-dot" style="background:#8D4925;border-color:#5D4037;"></span> <b>Rừng Phong (Thu):</b> 2 MP, che Thiên Thạch</div>
+          <div><span class="leg-dot" style="background:#CFD8DC;border-color:#90A4AE;"></span> <b>Tuyết Dày (Đông):</b> 3 MP (dùng Bước Tối Thiểu)</div>
+          <div><span class="leg-dot" style="background:#80DEEA;border-color:#00ACC1;"></span> <b>Băng Trơn (Đông):</b> 1 MP + trượt thêm 1 ô</div>
+          <div><span class="leg-dot" style="background:#FFC107;border-color:#FF8F00;"></span> <b>Trạm +1/+2:</b> Rút thẻ (1 lần/ván mỗi trạm)</div>
+          <div><span class="leg-dot" style="background:#A1887F;border-color:#4E342E;"></span> <b>Cầu Dài 2 MP (An toàn) · Cầu Ngắn 1 MP (Có bẫy)</b></div>
+        </div>
+      </div>
+
+      <div id="boardZoomControls" class="board-zoom-controls">
+        <button id="btnZoomIn" type="button" title="Phóng to bản đồ">➕</button>
+        <button id="btnZoomOut" type="button" title="Thu nhỏ bản đồ">➖</button>
+        <button id="btnZoomReset" type="button" title="Đưa về góc nhìn chuẩn">⟲</button>
+      </div>
+
       <svg id="gameBoard" viewBox="-21 -18.6 42 37.2" preserveAspectRatio="xMidYMid meet"></svg>
     </section>
 
@@ -202,6 +231,19 @@
         <button id="btnCloseGuide" class="btn-muted">Đóng ✕</button>
       </div>
       <div id="guideBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="targetModal" class="modal" style="display:none;">
+    <div class="modal-content target-modal-content">
+      <div class="modal-header">
+        <h3 id="targetModalTitle">🎯 Chọn Mục Tiêu</h3>
+        <button id="btnCancelTargetModal" class="btn-muted">Hủy ✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="targetModalSubtitle" class="target-modal-sub"></p>
+        <div id="targetModalList" class="target-modal-list"></div>
+      </div>
     </div>
   </div>
 

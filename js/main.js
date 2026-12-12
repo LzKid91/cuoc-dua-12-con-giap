@@ -19,6 +19,11 @@ import {
   combatPeace, combatDeclinePeace, combatYield, resolveCombatRoll,
   runBotStep
 } from './gameEngine.js';
+import {
+  isSfxMuted, toggleSfxMuted, playDiceRoll, playClockTick,
+  playMoveStep, playCardPlay, playSkillTrigger, playCombatStart,
+  playCallOut, playVictory
+} from './soundFx.js';
 import { initStarfield } from './starfield.js';
 
 const graph = buildBoardGraph();
@@ -123,6 +128,7 @@ const renderer = new BoardRenderer(
       if (reachable.has(hexId)) {
         try {
           renderer.clearPathPreview();
+          playMoveStep();
           await executeMove(currentRoom, pubState, graph, hexId);
         } catch (error) {
           alert(error?.message || 'Không thể thực hiện di chuyển. Hãy thử chọn ô bằng danh sách bên dưới.');
@@ -186,6 +192,8 @@ let calloutAutoResolving = false;
 let autoBotEnabled = true;
 let botTimer = null;
 let botBusy = false;
+let eventFlashTimer = null;
+let prevStateSnap = null;
 
 const ZODIAC_EMOJIS = {
   'Tý': '🐭', 'Sửu': '🐂', 'Dần': '🐯', 'Mão': '🐱',
@@ -439,8 +447,11 @@ function clearTimersAndSubs() {
   if (unsubConnection) { unsubConnection(); unsubConnection = null; }
   if (calloutCountdownTimer) { clearInterval(calloutCountdownTimer); calloutCountdownTimer = null; }
   if (botTimer) { clearTimeout(botTimer); botTimer = null; }
+  if (eventFlashTimer) { clearTimeout(eventFlashTimer); eventFlashTimer = null; }
   calloutAutoResolving = false;
   botBusy = false;
+  prevStateSnap = null;
+  renderer.setPreviewClockHour(null);
 }
 
 async function handleLeaveRoom() {
@@ -529,11 +540,66 @@ function scheduleAutoBot() {
   }, 700);
 }
 
+function showEventFlashBanner(title, subtitle = '', tone = 'event') {
+  const banner = $('eventFlashBanner');
+  if (!banner) return;
+  banner.className = `event-flash-banner tone-${tone}`;
+  banner.innerHTML = `<strong>${escapeHtml(title)}</strong>${subtitle ? `<span>${escapeHtml(subtitle)}</span>` : ''}`;
+  banner.style.display = 'flex';
+  if (eventFlashTimer) clearTimeout(eventFlashTimer);
+  eventFlashTimer = setTimeout(() => {
+    banner.style.display = 'none';
+  }, 3600);
+}
+
+function detectAudioAndBannerTriggers(state) {
+  const snap = {
+    room: currentRoom,
+    clockHour: state.clockHour,
+    phase: state.turn?.phase || null,
+    lastEventId: state.lastEvent?.id || null,
+    calloutAt: state.callout?.expiresAt || null,
+    status: state.status
+  };
+
+  if (!prevStateSnap || prevStateSnap.room !== currentRoom) {
+    prevStateSnap = snap;
+    return;
+  }
+
+  if (snap.status === 'finished' && prevStateSnap.status !== 'finished') {
+    const w = state.players?.[state.winnerId];
+    playVictory();
+    showEventFlashBanner(`🏆 ${w?.zodiac || ''} CHIẾN THẮNG!`, `${w?.name || ''} đã chạm tới Thiên Đình!`, 'victory');
+  } else if (snap.lastEventId && snap.lastEventId !== prevStateSnap.lastEventId) {
+    playSkillTrigger();
+    showEventFlashBanner(`⚡ SỰ KIỆN: ${state.lastEvent.name}`, state.lastEvent.desc, 'event');
+  } else if ((snap.phase === 'COMBAT_1V1' || snap.phase === 'COMBAT_MELEE') && snap.phase !== prevStateSnap.phase) {
+    playCombatStart();
+    if (snap.phase === 'COMBAT_MELEE') {
+      showEventFlashBanner('⚔️ HỖN CHIẾN!', `${state.combat?.participants?.length || 3} linh thú đụng độ tại cùng 1 ô!`, 'combat');
+    } else if (state.combat) {
+      const a = state.players?.[state.combat.attackerId];
+      const d = state.players?.[state.combat.defenderId];
+      showEventFlashBanner('⚔️ GIAO CHIẾN 1v1!', `${a?.zodiac || ''} vs ${d?.zodiac || ''} (${state.combat.season})`, 'combat');
+    }
+  } else if (snap.calloutAt && snap.calloutAt !== prevStateSnap.calloutAt) {
+    playCallOut();
+    const owner = state.players?.[state.callout?.ownerId];
+    showEventFlashBanner('👁️ KỸ NĂNG ẨN!', `${owner?.zodiac || ''} tuyên bố kích hoạt — 8s để Call Out!`, 'callout');
+  } else if (snap.clockHour !== prevStateSnap.clockHour) {
+    playClockTick();
+  }
+
+  prevStateSnap = snap;
+}
+
 function renderAll() {
   if (!pubState) return;
 
   // Cập nhật chế độ hiển thị màn hình (Lobby Waiting vs Map & Game Layout)
   updateScreenVisibility(pubState);
+  detectAudioAndBannerTriggers(pubState);
 
   const players = pubState.players || {};
   const activeId = pubState.status === 'playing' ? pubState.turn?.playerId
@@ -611,6 +677,7 @@ function renderPlayerList() {
 function renderActionPanel() {
   const panel = $('actionPanel');
   if (!pubState) return;
+  renderer.setPreviewClockHour(null);
   const players = pubState.players || {};
   const me = players[myPlayerId];
   const isHost = pubState.hostId === myPlayerId;
@@ -893,6 +960,43 @@ function renderActionPanel() {
     const mSum = dice[moveIdx] || 0;
     const hasFreeReroll = toArray(me.pendingSelf).includes('HOI_THIEN') && !turn.rerolledFree;
 
+    const targetHour = ((pubState.clockHour - 1 + cSum) % 24) + 1;
+    const targetZodiac = ZODIACS[(targetHour - 1) % 12];
+    const targetIsThien = targetHour <= 12;
+    const targetOwner = Object.values(players).find(p => p.zodiac === targetZodiac);
+    const hasPair = dice.length >= 3 && (dice[0] === dice[1] || dice[1] === dice[2] || dice[0] === dice[2]);
+    const isTriple = dice.length >= 3 && (dice[0] === dice[1] && dice[1] === dice[2]);
+    renderer.setPreviewClockHour(targetHour);
+
+    let forecastHtml = '';
+    if (targetOwner) {
+      const sk = targetIsThien ? ZODIAC_DATA[targetZodiac].thien : ZODIAC_DATA[targetZodiac].dia;
+      const isMeOwner = targetOwner.id === myPlayerId;
+      const onCd = targetOwner.cooldownTD > 0;
+      forecastHtml = `
+        <div class="clock-forecast-box ${onCd ? 'forecast-muted' : (isMeOwner ? 'forecast-self' : 'forecast-warn')}">
+          <div class="forecast-title">
+            🔮 <strong>Dự báo ${targetHour}h (${targetZodiac} – ${targetIsThien ? 'Thiên' : 'Địa'}):</strong>
+            <span class="forecast-tag">${onCd ? '⏳ Đang hồi chiêu' : (isMeOwner ? '✨ Chiêu của BẠN!' : `⚠️ Cho ${escapeHtml(targetOwner.name)}`)}</span>
+          </div>
+          <div class="forecast-desc"><b>${sk.name}</b> [${sk.type}]: ${sk.desc}</div>
+        </div>
+      `;
+    } else {
+      forecastHtml = `
+        <div class="clock-forecast-box forecast-empty">
+          <div class="forecast-title">
+            🔮 <strong>Dự báo ${targetHour}h (${targetZodiac} – Giờ Trống):</strong>
+            <span class="forecast-tag">${pubState.roundEventTriggered ? '✨ Linh Khí (+1 MP / xoay ±1h)' : '⚡ Kích hoạt Thẻ Sự Kiện!'}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const ngoPairHint = me?.zodiac === 'Ngọ' && (isTriple || hasPair)
+      ? `<div class="forecast-ngo-pill">🐎 Ngọ có ${isTriple ? 'bộ ba (+5 MP)' : 'đôi (+3 MP)'} nếu kích hoạt Thiên Mã!</div>`
+      : '';
+
     html += `
       <p style="margin:6px 0;"><strong>Bước 2:</strong> ${
         rerollMode
@@ -908,9 +1012,11 @@ function renderActionPanel() {
           return `<button class="die-btn ${cls}" data-idx="${idx}" title="${isMove ? 'Viên này dùng để Di chuyển' : 'Viên này dùng để Quay kim'}">${val}<small>${label}</small></button>`;
         }).join('')}
       </div>
-      <div style="font-size:0.86rem;margin:8px 0;background:rgba(255,255,255,0.05);padding:8px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.08);line-height:1.5;">
+      <div style="font-size:0.86rem;margin:8px 0;background:rgba(0,0,0,0.04);padding:8px 12px;border-radius:8px;border:1px solid rgba(0,0,0,0.08);line-height:1.5;">
         🏃 <strong>Di chuyển:</strong> <span style="color:#10b981;font-weight:800;font-size:0.95rem;">${mSum} MP</span> (Viên số ${moveIdx + 1}: ${mSum}) &nbsp;|&nbsp; ⏰ <strong>Quay kim:</strong> <span style="color:#ef4444;font-weight:800;font-size:0.95rem;">+${cSum}h</span> (Viên ${dice[clockIndices[0]]} + ${dice[clockIndices[1]]})
       </div>
+      ${forecastHtml}
+      ${ngoPairHint}
       ${rerollMode ? `
         <div class="btn-row">
           <button id="btnDoReroll" class="btn-green">Xác nhận tung lại</button>
@@ -1048,13 +1154,22 @@ function renderActionPanel() {
   panel.innerHTML = html;
 
   $('btnUseTyBurrow')?.addEventListener('click', async () => {
-    try { await useTyBurrowMove(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); }
+    try {
+      playSkillTrigger();
+      await useTyBurrowMove(currentRoom, pubState, graph, myPlayerId);
+    } catch (e) { alert(e.message); }
   });
   $('btnUseSavedSkillAction')?.addEventListener('click', async () => {
-    try { await useSavedSkill(currentRoom, pubState, graph, myPlayerId); } catch (e) { alert(e.message); }
+    try {
+      playSkillTrigger();
+      await useSavedSkill(currentRoom, pubState, graph, myPlayerId);
+    } catch (e) { alert(e.message); }
   });
 
-  const onRollDice = () => rollThreeDice(currentRoom, pubState);
+  const onRollDice = () => {
+    playDiceRoll();
+    rollThreeDice(currentRoom, pubState);
+  };
   $('btnRollDice')?.addEventListener('click', onRollDice);
   $('btnRoll4d6')?.addEventListener('click', onRollDice);
   document.querySelectorAll('.die-btn').forEach(btn => {
@@ -1086,12 +1201,14 @@ function renderActionPanel() {
     rerollMode = null;
     rerollPickIndices = [];
     try {
+      playDiceRoll();
       await rerollSelectedDice(currentRoom, pubState, picks, mode.type === 'SKILL', mode.cardIndex);
     } catch (e) { alert(e.message); }
   });
   $('btnConfirmSplit')?.addEventListener('click', () => {
     const clockIndices = [0, 1, 2].filter(i => i !== selectedMoveDie);
     if (clockIndices.length !== 2) return alert('Hãy chọn đúng 1 viên cho Di chuyển và 2 viên cho Quay Kim!');
+    renderer.setPreviewClockHour(null);
     confirmDiceSplit(currentRoom, pubState, clockIndices);
   });
   $('btnToStep4')?.addEventListener('click', () => proceedToStep4(currentRoom, pubState, graph));
@@ -1125,6 +1242,7 @@ function renderActionPanel() {
     btn.addEventListener('click', async () => {
       try {
         renderer.clearPathPreview();
+        playMoveStep();
         await executeMove(currentRoom, pubState, graph, targetHexId);
       } catch (error) {
         alert(error?.message || 'Không thể di chuyển tới ô đã chọn.');
@@ -1136,6 +1254,54 @@ function renderActionPanel() {
   });
   document.querySelectorAll('.pick-target-btn').forEach(btn => {
     btn.addEventListener('click', () => chooseCombatTarget(currentRoom, pubState, graph, btn.dataset.tid));
+  });
+}
+
+function openTargetPickerModal({ title, subtitle, targets, meHexId }) {
+  return new Promise((resolve) => {
+    const modal = $('targetModal');
+    const titleEl = $('targetModalTitle');
+    const subEl = $('targetModalSubtitle');
+    const listEl = $('targetModalList');
+    const cancelBtn = $('btnCancelTargetModal');
+    if (!modal || !listEl) {
+      resolve(targets[0]?.id || null);
+      return;
+    }
+
+    titleEl.textContent = title;
+    subEl.textContent = subtitle || '';
+    listEl.innerHTML = targets.map(t => {
+      const emoji = ZODIAC_EMOJIS[t.zodiac] || '🐾';
+      const distGoal = t.hexId ? (graph.nodes[t.hexId]?.distToFinish ?? '—') : '—';
+      const distMe = (meHexId && t.hexId) ? getHexDistance(graph, meHexId, t.hexId) : '—';
+      return `
+        <button type="button" class="target-option-btn" data-tid="${t.id}">
+          <span class="target-avatar" style="background:${t.color || '#d84315'};">${emoji}</span>
+          <span class="target-main">
+            <strong>${t.zodiac} · ${escapeHtml(t.name)}</strong>
+            <small>❤️ ${t.hp} | 🃏 ${t.handCount || 0} thẻ | Cách bạn: ${distMe} ô | Cách Đích: ${distGoal} ô</small>
+          </span>
+          <span class="target-go">Chọn ▶</span>
+        </button>
+      `;
+    }).join('');
+
+    const close = (pickedId) => {
+      modal.style.display = 'none';
+      cancelBtn?.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onBackdrop);
+      resolve(pickedId);
+    };
+    const onCancel = () => close(null);
+    const onBackdrop = (e) => { if (e.target === modal) close(null); };
+
+    cancelBtn?.addEventListener('click', onCancel);
+    modal.addEventListener('click', onBackdrop);
+    listEl.querySelectorAll('.target-option-btn').forEach(btn => {
+      btn.addEventListener('click', () => close(btn.dataset.tid));
+    });
+    modal.style.display = 'flex';
   });
 }
 
@@ -1282,10 +1448,13 @@ function renderHand() {
           rerollPickIndices = [];
           renderActionPanel();
         } else if (act === 'BE_KIM_P') {
+          playCardPlay();
           await bendClockCard(currentRoom, pubState, 1, idx);
         } else if (act === 'BE_KIM_M') {
+          playCardPlay();
           await bendClockCard(currentRoom, pubState, -1, idx);
         } else if (act === 'VU_KHI') {
+          playCardPlay();
           await useCombatWeaponCard(currentRoom, pubState, myPlayerId, idx);
         } else if (act === 'NORMAL') {
           const cardId = hand[idx];
@@ -1296,14 +1465,16 @@ function renderHand() {
               alert('Không có đối thủ nào trong phạm vi 3 ô để hoán đổi vị trí!');
               return;
             }
-            let targetId = valid[0].id;
-            if (valid.length > 1) {
-              const names = valid.map((v, i) => `${i + 1}: ${v.zodiac} (${v.name})`).join('\n');
-              const pick = prompt(`Chọn đối thủ để hoán đổi vị trí:\n${names}\n(Nhập số 1-${valid.length}):`, '1');
-              if (pick === null) return;
-              const n = parseInt(pick, 10) - 1;
-              if (n >= 0 && n < valid.length) targetId = valid[n].id;
-            }
+            const targetId = valid.length === 1
+              ? valid[0].id
+              : await openTargetPickerModal({
+                  title: '🌀 Dịch Chuyển Ngắn',
+                  subtitle: 'Chọn đối thủ trong phạm vi 3 ô để hoán đổi vị trí:',
+                  targets: valid,
+                  meHexId: me.hexId
+                });
+            if (!targetId) return;
+            playCardPlay();
             await playSupportCard(currentRoom, pubState, graph, myPlayerId, idx, targetId);
           } else if (cardId === 'KHOA_CHIEU') {
             const others = Object.values(pubState.players).filter(o => o.id !== myPlayerId && !o.statusFlags?.immuneUntilNextTurn);
@@ -1311,14 +1482,16 @@ function renderHand() {
               alert('Không có đối thủ hợp lệ để khóa chiêu!');
               return;
             }
-            let targetId = others[0].id;
-            if (others.length > 1) {
-              const names = others.map((v, i) => `${i + 1}: ${v.zodiac} (${v.name})`).join('\n');
-              const pick = prompt(`Chọn đối thủ để khóa chiêu Thiên/Địa thêm 1 vòng:\n${names}\n(Nhập số 1-${others.length}):`, '1');
-              if (pick === null) return;
-              const n = parseInt(pick, 10) - 1;
-              if (n >= 0 && n < others.length) targetId = others[n].id;
-            }
+            const targetId = others.length === 1
+              ? others[0].id
+              : await openTargetPickerModal({
+                  title: '🔒 Khóa Chiêu',
+                  subtitle: 'Chọn đối thủ để khóa hồi chiêu Thiên/Địa thêm 1 vòng:',
+                  targets: others,
+                  meHexId: me.hexId
+                });
+            if (!targetId) return;
+            playCardPlay();
             await playSupportCard(currentRoom, pubState, graph, myPlayerId, idx, targetId);
           } else if (cardId === 'DOAT_BAO') {
             const mySeason = graph.nodes[me.hexId]?.season;
@@ -1328,16 +1501,19 @@ function renderHand() {
               alert('Không có đối thủ nào cùng Mùa đang cầm thẻ để cướp!');
               return;
             }
-            let targetId = valid[0].id;
-            if (valid.length > 1) {
-              const names = valid.map((v, i) => `${i + 1}: ${v.zodiac} (${v.name})`).join('\n');
-              const pick = prompt(`Chọn đối thủ cùng Mùa để cướp thẻ:\n${names}\n(Nhập số 1-${valid.length}):`, '1');
-              if (pick === null) return;
-              const n = parseInt(pick, 10) - 1;
-              if (n >= 0 && n < valid.length) targetId = valid[n].id;
-            }
+            const targetId = valid.length === 1
+              ? valid[0].id
+              : await openTargetPickerModal({
+                  title: '🧤 Đoạt Bảo',
+                  subtitle: 'Chọn đối thủ cùng Mùa để cướp ngẫu nhiên 1 Thẻ Hỗ Trợ:',
+                  targets: valid,
+                  meHexId: me.hexId
+                });
+            if (!targetId) return;
+            playCardPlay();
             await playSupportCard(currentRoom, pubState, graph, myPlayerId, idx, targetId);
           } else {
+            playCardPlay();
             await playSupportCard(currentRoom, pubState, graph, myPlayerId, idx);
           }
         }
@@ -1550,6 +1726,31 @@ $('btnJoinRoom')?.addEventListener('click', async () => {
 
 $('btnOpenGuide')?.addEventListener('click', () => { $('guideModal').style.display = 'flex'; });
 $('btnCloseGuide')?.addEventListener('click', () => { $('guideModal').style.display = 'none'; });
+
+// Nút âm thanh, phóng to/thu nhỏ bản đồ & chú giải địa hình
+function syncSfxButton() {
+  const btn = $('btnToggleSfx');
+  if (!btn) return;
+  const muted = isSfxMuted();
+  btn.textContent = muted ? '🔇 Tắt tiếng' : '🔊 Âm thanh';
+}
+syncSfxButton();
+$('btnToggleSfx')?.addEventListener('click', () => {
+  toggleSfxMuted();
+  syncSfxButton();
+});
+$('btnZoomIn')?.addEventListener('click', () => renderer.zoomBy(1.2));
+$('btnZoomOut')?.addEventListener('click', () => renderer.zoomBy(0.83));
+$('btnZoomReset')?.addEventListener('click', () => renderer.resetView());
+$('btnToggleLegend')?.addEventListener('click', () => {
+  const drawer = $('boardLegendDrawer');
+  if (!drawer) return;
+  drawer.style.display = drawer.style.display === 'none' ? 'block' : 'none';
+});
+$('btnCloseLegend')?.addEventListener('click', () => {
+  const drawer = $('boardLegendDrawer');
+  if (drawer) drawer.style.display = 'none';
+});
 
 // Khôi phục tên đã lưu từ lần chơi trước
 const savedPlayerName = localStorage.getItem('zodiac_player_name') || '';

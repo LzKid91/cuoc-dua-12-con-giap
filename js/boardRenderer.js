@@ -2,6 +2,12 @@ import { TERRAIN_META, ZODIACS } from './mapData.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+const ZODIAC_EMOJIS = {
+  'Tý': '🐭', 'Sửu': '🐂', 'Dần': '🐯', 'Mão': '🐱',
+  'Thìn': '🐲', 'Tỵ': '🐍', 'Ngọ': '🐴', 'Mùi': '🐐',
+  'Thân': '🐵', 'Dậu': '🐔', 'Tuất': '🐶', 'Hợi': '🐷'
+};
+
 function el(tag, attrs = {}, text = null) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
@@ -37,14 +43,25 @@ export class BoardRenderer {
     this.onHexLeave = onHexLeave;
     this.hexElements = {};
     this.clockHand = null;
+    this.clockPreviewGroup = null;
+    this.lastClockHour = 3;
+    this.clockVisualDeg = (3 - 0.5) * 15;
     this.trapLayer = null;
     this.previewLayer = null;
     this.pawnLayer = null;
+    this.pawnNodes = {};
+    this.baseViewBox = { x: -21, y: -18.6, w: 42, h: 37.2 };
+    this.zoom = 1;
+    this.panX = 0;
+    this.panY = 0;
+    this.suppressNextClick = false;
     this.render();
+    this.initZoomAndPan();
   }
 
   render() {
     this.svg.innerHTML = '';
+    this.pawnNodes = {};
 
     // 0. ĐỊNH NGHĨA GRADIENT, FILTER & SYMBOL ICONS
     this.renderDefs();
@@ -266,7 +283,13 @@ export class BoardRenderer {
         this.renderHexSymbol(g, node, meta);
       }
 
-      g.addEventListener('click', () => this.onHexClick(node.id));
+      g.addEventListener('click', () => {
+        if (this.suppressNextClick) {
+          this.suppressNextClick = false;
+          return;
+        }
+        this.onHexClick(node.id);
+      });
       if (this.onHexHover) {
         g.addEventListener('mouseenter', () => this.onHexHover(node.id));
       }
@@ -487,8 +510,26 @@ export class BoardRenderer {
       fill: '#795548', 'font-size': '0.24', 'font-weight': '700', 'font-style': 'italic'
     }, 'kim chung của cả bàn'));
 
-    // Kim đồng hồ xoay động
-    this.clockHand = el('g');
+    // Kim dự báo (Bước 2)
+    this.clockPreviewGroup = el('g', {
+      'pointer-events': 'none',
+      style: 'display:none; transform-origin: 0px 0px;'
+    });
+    this.clockPreviewGroup.appendChild(el('line', {
+      x1: 0, y1: 0, x2: 0, y2: -3.05,
+      stroke: '#00E5FF', 'stroke-width': 0.13, 'stroke-dasharray': '0.24 0.16', 'stroke-linecap': 'round'
+    }));
+    this.clockPreviewGroup.appendChild(el('circle', {
+      cx: 0, cy: -3.42, r: 0.45,
+      fill: 'rgba(0, 229, 255, 0.2)', stroke: '#00E5FF', 'stroke-width': 0.11
+    }));
+    g.appendChild(this.clockPreviewGroup);
+
+    // Kim đồng hồ xoay động mượt mà
+    this.clockHand = el('g', {
+      class: 'clock-hand-smooth',
+      style: 'transform-origin: 0px 0px;'
+    });
     this.clockHand.appendChild(el('line', {
       x1: 0, y1: 0, x2: 0, y2: -rOuter * 0.58,
       stroke: '#C62828', 'stroke-width': 0.18, 'stroke-linecap': 'round'
@@ -503,13 +544,31 @@ export class BoardRenderer {
     g.appendChild(el('circle', { cx: 0, cy: 0, r: 0.12, fill: '#8D6E63' }));
 
     this.svg.appendChild(g);
-    this.setClockHour(3);
+    this.lastClockHour = 3;
+    this.clockVisualDeg = (3 - 0.5) * 15;
+    this.clockHand.style.transform = `rotate(${this.clockVisualDeg}deg)`;
   }
 
   setClockHour(hour) {
     if (!this.clockHand) return;
+    const h = ((Math.round(hour) - 1) % 24 + 24) % 24 + 1;
+    let delta = ((h - this.lastClockHour) % 24 + 24) % 24;
+    if (delta === 0) return;
+    if (delta > 18) delta = -(24 - delta);
+    this.lastClockHour = h;
+    this.clockVisualDeg += delta * 15;
+    this.clockHand.style.transform = `rotate(${this.clockVisualDeg}deg)`;
+  }
+
+  setPreviewClockHour(hour) {
+    if (!this.clockPreviewGroup) return;
+    if (!hour) {
+      this.clockPreviewGroup.style.display = 'none';
+      return;
+    }
     const deg = (hour - 0.5) * 15;
-    this.clockHand.setAttribute('transform', `rotate(${deg} 0 0)`);
+    this.clockPreviewGroup.style.display = '';
+    this.clockPreviewGroup.style.transform = `rotate(${deg}deg)`;
   }
 
   renderSeasonCards() {
@@ -572,9 +631,9 @@ export class BoardRenderer {
         }));
 
         g.appendChild(el('text', {
-          x: circleX, y: circleY + 0.14, 'text-anchor': 'middle',
-          fill: '#212121', 'font-size': '0.32', 'font-weight': '900'
-        }, zName.substring(0, 1)));
+          x: circleX, y: circleY + 0.17, 'text-anchor': 'middle',
+          fill: '#212121', 'font-size': '0.48', 'font-weight': '900'
+        }, ZODIAC_EMOJIS[zName] || zName.substring(0, 1)));
 
         g.appendChild(el('text', {
           x: circleX, y: c.y + 2.04, 'text-anchor': 'middle',
@@ -701,45 +760,148 @@ export class BoardRenderer {
 
   drawAllPawns(playersObj, activePlayerId = null) {
     if (!this.pawnLayer) return;
-    this.pawnLayer.innerHTML = '';
+    const activeIds = new Set();
     const byHex = {};
     for (const p of Object.values(playersObj || {})) {
       if (!p.hexId) continue;
+      activeIds.add(p.id);
       if (!byHex[p.hexId]) byHex[p.hexId] = [];
       byHex[p.hexId].push(p);
+    }
+
+    // Xóa quân cờ của người không còn trên bàn
+    for (const pid of Object.keys(this.pawnNodes)) {
+      if (!activeIds.has(pid)) {
+        this.pawnNodes[pid].remove();
+        delete this.pawnNodes[pid];
+      }
     }
 
     for (const [hexId, list] of Object.entries(byHex)) {
       const n = this.graph.nodes[hexId];
       if (!n) continue;
       list.forEach((p, idx) => {
-        const offset = list.length > 1 ? (idx - (list.length - 1) / 2) * 0.48 : 0;
+        const offset = list.length > 1 ? (idx - (list.length - 1) / 2) * 0.52 : 0;
+        const tx = n.x + offset;
+        const ty = n.y;
         const isActive = p.id === activePlayerId;
 
-        // Vòng hào quang vàng khi tới lượt
-        if (isActive) {
-          this.pawnLayer.appendChild(el('circle', {
-            cx: n.x + offset, cy: n.y, r: 0.80,
-            fill: 'none', stroke: '#FFD600', 'stroke-width': 0.18
-          }));
+        let g = this.pawnNodes[p.id];
+        if (!g) {
+          g = el('g', { class: 'pawn-node', 'data-pid': p.id });
+          const halo = el('circle', {
+            class: 'pawn-halo', cx: 0, cy: 0, r: 0.82,
+            fill: 'none', stroke: '#FFD600', 'stroke-width': 0.18,
+            style: 'display:none;'
+          });
+          const shadow = el('circle', {
+            cx: 0, cy: 0.06, r: 0.58,
+            fill: 'rgba(0,0,0,0.25)'
+          });
+          const body = el('circle', {
+            class: 'pawn-body', cx: 0, cy: 0, r: 0.58,
+            fill: p.color || '#D32F2F', stroke: '#FFFFFF', 'stroke-width': 0.14
+          });
+          const emoji = el('text', {
+            class: 'pawn-emoji', x: 0, y: 0.02, 'text-anchor': 'middle',
+            'font-size': '0.46'
+          }, ZODIAC_EMOJIS[p.zodiac] || '🐾');
+          const label = el('text', {
+            class: 'pawn-label', x: 0, y: 0.39, 'text-anchor': 'middle',
+            fill: '#FFFFFF', 'font-size': '0.23', 'font-weight': '900'
+          }, (p.zodiac || 'P').toUpperCase());
+
+          g.appendChild(halo);
+          g.appendChild(shadow);
+          g.appendChild(body);
+          g.appendChild(emoji);
+          g.appendChild(label);
+          this.pawnLayer.appendChild(g);
+          this.pawnNodes[p.id] = g;
         }
 
-        // Bóng đổ và quân cờ
-        this.pawnLayer.appendChild(el('circle', {
-          cx: n.x + offset, cy: n.y + 0.04, r: 0.58,
-          fill: 'rgba(0,0,0,0.22)'
-        }));
-
-        this.pawnLayer.appendChild(el('circle', {
-          cx: n.x + offset, cy: n.y, r: 0.58,
-          fill: p.color || '#D32F2F', stroke: '#FFFFFF', 'stroke-width': 0.14
-        }));
-
-        this.pawnLayer.appendChild(el('text', {
-          x: n.x + offset, y: n.y + 0.17, 'text-anchor': 'middle',
-          fill: '#FFFFFF', 'font-size': '0.38', 'font-weight': '900'
-        }, (p.zodiac || 'P').toUpperCase()));
+        const haloEl = g.querySelector('.pawn-halo');
+        const bodyEl = g.querySelector('.pawn-body');
+        if (haloEl) haloEl.style.display = isActive ? '' : 'none';
+        if (bodyEl) bodyEl.setAttribute('fill', p.color || '#D32F2F');
+        g.style.transform = `translate(${tx.toFixed(3)}px, ${ty.toFixed(3)}px)`;
       });
     }
+  }
+
+  applyViewBox() {
+    const w = this.baseViewBox.w / this.zoom;
+    const h = this.baseViewBox.h / this.zoom;
+    this.panX = Math.max(-16, Math.min(16, this.panX));
+    this.panY = Math.max(-14, Math.min(14, this.panY));
+    const x = -w / 2 + this.panX;
+    const y = -h / 2 + this.panY;
+    this.svg.setAttribute('viewBox', `${x.toFixed(3)} ${y.toFixed(3)} ${w.toFixed(3)} ${h.toFixed(3)}`);
+  }
+
+  zoomBy(factor) {
+    this.zoom = Math.max(0.85, Math.min(2.6, this.zoom * factor));
+    this.applyViewBox();
+  }
+
+  resetView() {
+    this.zoom = 1;
+    this.panX = 0;
+    this.panY = 0;
+    this.applyViewBox();
+  }
+
+  initZoomAndPan() {
+    let dragging = false;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+    let startPanX = 0;
+    let startPanY = 0;
+
+    this.svg.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.zoomBy(e.deltaY < 0 ? 1.12 : 0.89);
+    }, { passive: false });
+
+    this.svg.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      dragging = true;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      startPanX = this.panX;
+      startPanY = this.panY;
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) > 5) {
+        moved = true;
+        this.svg.classList.add('is-panning');
+      }
+      if (!moved) return;
+      const rect = this.svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const w = this.baseViewBox.w / this.zoom;
+      const h = this.baseViewBox.h / this.zoom;
+      this.panX = startPanX - (dx / rect.width) * w;
+      this.panY = startPanY - (dy / rect.height) * h;
+      this.applyViewBox();
+    });
+
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      this.svg.classList.remove('is-panning');
+      if (moved) {
+        this.suppressNextClick = true;
+        setTimeout(() => { this.suppressNextClick = false; }, 60);
+      }
+    };
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
   }
 }
